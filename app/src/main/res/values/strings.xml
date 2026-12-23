@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">清屏</string>
+    <string name="accessibility_service_label">清屏 · 开屏跳过与防误触</string>
+    <string name="accessibility_service_description">仅在本地识别其他应用的开屏广告“跳过”按钮及误触跳转弹窗，自动替你点击或返回。本应用未申请任何联网权限，不上传任何屏幕内容。</string>
+</resources>

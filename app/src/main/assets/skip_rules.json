@@ -1,0 +1,223 @@
+{
+  "version": 1,
+  "globalSkipKeywords": [
+    "跳过",
+    "跳过广告",
+    "关闭广告",
+    "跳过开屏",
+    "Skip",
+    "SKIP"
+  ],
+  "excludedSkipPhrases": [
+    "跳过此步骤",
+    "跳过登录",
+    "跳过注册",
+    "跳过绑定",
+    "跳过验证",
+    "跳过更新",
+    "跳过引导",
+    "跳过片头",
+    "跳过片尾",
+    "不要跳过",
+    "跳过本节",
+    "跳过测评",
+    "跳过设置",
+    "允许跳过"
+  ],
+  "jumpDialogHints": [
+    "打开外部应用",
+    "即将离开",
+    "是否允许打开",
+    "允许打开",
+    "正在尝试打开",
+    "跳转至",
+    "前往淘宝",
+    "前往京东",
+    "前往拼多多",
+    "前往抖音",
+    "前往快手",
+    "打开淘宝",
+    "打开京东",
+    "打开拼多多",
+    "打开应用商店",
+    "打开快应用",
+    "打开第三方应用"
+  ],
+  "jumpDialogCancelLabels": [
+    "取消",
+    "拒绝",
+    "不允许",
+    "暂不打开",
+    "留在当前应用",
+    "继续留在这里",
+    "下次再说",
+    "忽略"
+  ],
+  "defaultSafeBridgePackages": [
+    "com.qingping.app",
+    "com.android.systemui",
+    "com.android.settings",
+    "com.android.permissioncontroller",
+    "com.google.android.permissioncontroller",
+    "com.android.packageinstaller",
+    "com.google.android.packageinstaller",
+    "com.android.camera",
+    "com.android.camera2",
+    "com.android.dialer",
+    "com.google.android.dialer",
+    "com.android.mms",
+    "com.google.android.apps.messaging",
+    "com.tencent.mm",
+    "com.eg.android.AlipayGphone",
+    "com.tencent.mobileqq",
+    "com.android.chrome",
+    "com.microsoft.emmx",
+    "org.mozilla.firefox"
+  ],
+  "appRules": [
+    {
+      "packageName": "com.sina.weibo",
+      "appName": "微博",
+      "viewIds": ["com.sina.weibo:id/btn_skip", "com.sina.weibo:id/tv_skip", "com.sina.weibo:id/skip_text"],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "com.taobao.taobao",
+      "appName": "淘宝",
+      "viewIds": ["com.taobao.taobao:id/close", "com.taobao.taobao:id/tv_close"],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "tv.danmaku.bili",
+      "appName": "哔哩哔哩",
+      "viewIds": ["tv.danmaku.bili:id/count_down", "tv.danmaku.bili:id/skip"],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "com.netease.cloudmusic",
+      "appName": "网易云音乐",
+      "viewIds": ["com.netease.cloudmusic:id/skipBtn", "com.netease.cloudmusic:id/skip_btn"],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "com.zhihu.android",
+      "appName": "知乎",
+      "viewIds": ["com.zhihu.android:id/btn_skip", "com.zhihu.android:id/skip_btn"],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "com.ss.android.ugc.aweme",
+      "appName": "抖音",
+      "viewIds": ["com.ss.android.ugc.aweme:id/skip_btn"],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "com.xingin.xhs",
+      "appName": "小红书",
+      "viewIds": ["com.xingin.xhs:id/skip_btn"],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "com.baidu.searchbox",
+      "appName": "百度",
+      "viewIds": ["com.baidu.searchbox:id/splash_skip"],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "com.jingdong.app.mall",
+      "appName": "京东",
+      "viewIds": ["com.jingdong.app.mall:id/close", "com.jingdong.app.mall:id/skip"],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "com.sankuai.meituan",
+      "appName": "美团",
+      "viewIds": ["com.sankuai.meituan:id/close_btn", "com.sankuai.meituan:id/skip_btn"],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "com.autonavi.minimap",
+      "appName": "高德地图",
+      "viewIds": ["com.autonavi.minimap:id/skip_btn"],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "com.tencent.qqlive",
+      "appName": "腾讯视频",
+      "viewIds": ["com.tencent.qqlive:id/skip_btn"],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "com.qiyi.video",
+      "appName": "爱奇艺",
+      "viewIds": ["com.qiyi.video:id/unused_res_a"],
+      "keywords": ["跳过", "关闭广告"]
+    },
+    {
+      "packageName": "com.youku.phone",
+      "appName": "优酷视频",
+      "viewIds": ["com.youku.phone:id/skip_btn"],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "com.douban.frodo",
+      "appName": "豆瓣",
+      "viewIds": ["com.douban.frodo:id/skip"],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "com.hupu.games",
+      "appName": "虎扑",
+      "viewIds": ["com.hupu.games:id/tv_skip"],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "com.ss.android.article.news",
+      "appName": "今日头条",
+      "viewIds": ["com.ss.android.article.news:id/skip"],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "com.ximalaya.ting.android",
+      "appName": "喜马拉雅",
+      "viewIds": ["com.ximalaya.ting.android:id/host_close_firework"],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "com.tencent.qqmusic",
+      "appName": "QQ音乐",
+      "viewIds": ["com.tencent.qqmusic:id/skip_btn"],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "com.kugou.android",
+      "appName": "酷狗音乐",
+      "viewIds": ["com.kugou.android:id/skip"],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "ctrip.android.view",
+      "appName": "携程旅行",
+      "viewIds": ["ctrip.android.view:id/tv_skip"],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "com.MobileTicket",
+      "appName": "铁路12306",
+      "viewIds": ["com.MobileTicket:id/tv_skip"],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "com.xunmeng.pinduoduo",
+      "appName": "拼多多",
+      "viewIds": [],
+      "keywords": ["跳过", "跳过广告"]
+    },
+    {
+      "packageName": "com.smile.gifmaker",
+      "appName": "快手",
+      "viewIds": ["com.smile.gifmaker:id/splash_skip_text"],
+      "keywords": ["跳过", "跳过广告"]
+    }
+  ]
+}

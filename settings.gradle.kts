@@ -22,4 +22,3 @@ dependencyResolutionManagement {
 
 rootProject.name = "QingPing"
 include(":app")
-include(":ad-simulator")

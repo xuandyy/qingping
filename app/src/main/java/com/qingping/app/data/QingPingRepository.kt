@@ -1,0 +1,99 @@
+package com.qingping.app.data
+
+import android.content.Context
+import com.qingping.app.engine.SkipRuleConfig
+import com.qingping.app.model.AppBlockStat
+import com.qingping.app.model.AppConfig
+import com.qingping.app.model.BlockEvent
+import com.qingping.app.model.BlockType
+import com.qingping.app.model.StatsRange
+import com.qingping.app.model.StatsSummary
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+class QingPingRepository(context: Context) {
+
+    private val appContext = context.applicationContext
+    val prefs = QingPingPrefs(appContext)
+    private val db = QingPingDatabaseHelper(appContext)
+    val appResolver = InstalledAppResolver(appContext)
+
+    val ruleConfig: SkipRuleConfig = loadBundledRules()
+
+    private val _statsVersion = MutableStateFlow(0L)
+    val statsVersion: StateFlow<Long> = _statsVersion.asStateFlow()
+
+    val config: StateFlow<AppConfig> = prefs.config
+
+    private fun loadBundledRules(): SkipRuleConfig {
+        val raw = appContext.assets.open("skip_rules.json").bufferedReader().use { it.readText() }
+        return SkipRuleConfig.fromJson(raw)
+    }
+
+    fun updateConfig(transform: (AppConfig) -> AppConfig): AppConfig {
+        return prefs.update(transform)
+    }
+
+    fun toggleWhitelist(packageName: String): Boolean {
+        var added = false
+        prefs.update { current ->
+            val next = current.whitelistPackages.toMutableSet()
+            if (next.contains(packageName)) {
+                next.remove(packageName)
+                added = false
+            } else {
+                next.add(packageName)
+                added = true
+            }
+            current.copy(whitelistPackages = next)
+        }
+        return added
+    }
+
+    fun recordBlock(
+        packageName: String,
+        blockType: BlockType,
+        ruleLabel: String,
+        targetPackage: String? = null,
+        timestampMs: Long = System.currentTimeMillis()
+    ) {
+        db.insertEvent(
+            BlockEvent(
+                packageName = packageName,
+                blockType = blockType,
+                ruleLabel = ruleLabel,
+                targetPackage = targetPackage,
+                timestampMs = timestampMs
+            )
+        )
+        _statsVersion.value = _statsVersion.value + 1L
+    }
+
+    fun getSummary(nowMs: Long = System.currentTimeMillis()): StatsSummary = db.querySummary(nowMs)
+
+    fun getAppStats(range: StatsRange, nowMs: Long = System.currentTimeMillis()): List<AppBlockStat> =
+        db.queryAppStats(range, nowMs)
+
+    fun getRangeTotals(range: StatsRange, nowMs: Long = System.currentTimeMillis()): Triple<Int, Int, Int> =
+        db.queryRangeTotals(range, nowMs)
+
+    fun getRecentEvents(packageName: String, limit: Int = 20): List<BlockEvent> =
+        db.queryRecentEvents(packageName, limit)
+
+    fun clearAppStats(packageName: String): Int {
+        val deleted = db.deleteAppStats(packageName)
+        if (deleted > 0) {
+            _statsVersion.value = _statsVersion.value + 1L
+        }
+        return deleted
+    }
+
+    fun clearAllStats(): Int {
+        val deleted = db.clearAllStats()
+        if (deleted > 0) {
+            _statsVersion.value = _statsVersion.value + 1L
+        }
+        return deleted
+    }
+}

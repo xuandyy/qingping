@@ -1,0 +1,581 @@
+package com.qingping.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.qingping.app.data.InstalledAppResolver
+import com.qingping.app.service.KeepAliveInspector
+import com.qingping.app.ui.MainUiState
+import com.qingping.app.ui.components.AppIconBox
+import com.qingping.app.ui.components.CobaltSwitch
+import com.qingping.app.ui.components.HairlineDivider
+import com.qingping.app.ui.components.SectionLabel
+import com.qingping.app.ui.components.UtilitySurfaceCard
+import com.qingping.app.ui.theme.LocalQingPingColors
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    state: MainUiState,
+    appResolver: InstalledAppResolver,
+    onOpenAccessibility: () -> Unit,
+    onOpenBatteryOptimization: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+    onOpenAutoStart: () -> Unit,
+    onOpenAppDetails: () -> Unit,
+    onToggleAutoStartConfirmed: (Boolean) -> Unit,
+    onToggleKeepAliveNotification: (Boolean) -> Unit,
+    onLoadInstalledApps: () -> Unit,
+    onToggleWhitelist: (String) -> Unit
+) {
+    val colors = LocalQingPingColors.current
+    val haptic = LocalHapticFeedback.current
+
+    var showWhitelistSheet by remember { mutableStateOf(false) }
+    var showRestrictedGuide by remember { mutableStateOf(false) }
+
+    val whitelistNames = remember(state.config.whitelistPackages) {
+        state.config.whitelistPackages
+            .map { appResolver.resolveAppName(it) }
+            .sorted()
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.canvas),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        // 顶部标题与保活说明
+        item {
+            Column {
+                Text(
+                    text = "保活体检",
+                    color = colors.inkPrimary,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.5).sp
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "完成以下系统设置，降低清理后台与重启手机后失效的概率",
+                    color = colors.inkSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
+            }
+        }
+
+        // 4 项保活检查清单（严格对齐，状态清晰）
+        item {
+            UtilitySurfaceCard {
+                CheckItemRow(
+                    title = "无障碍服务",
+                    subtitle = "核心拦截与自动跳过所需权限",
+                    isReady = state.keepAlive.accessibilityReady,
+                    statusLabel = if (state.keepAlive.accessibilityReady) "已开启" else "未开启",
+                    actionLabel = if (state.keepAlive.accessibilityReady) "查看" else "去设置",
+                    onAction = onOpenAccessibility
+                )
+                HairlineDivider()
+                CheckItemRow(
+                    title = "忽略电池优化",
+                    subtitle = "避免锁屏或闲置后被系统省电冻结",
+                    isReady = state.keepAlive.batteryOptimizationIgnored,
+                    statusLabel = if (state.keepAlive.batteryOptimizationIgnored) "已开启" else "未开启",
+                    actionLabel = if (state.keepAlive.batteryOptimizationIgnored) "已就绪" else "去设置",
+                    onAction = onOpenBatteryOptimization
+                )
+                HairlineDivider()
+                CheckItemRow(
+                    title = "常驻守护通知",
+                    subtitle = "在通知栏保持轻提示，提升后台存活率",
+                    isReady = state.keepAlive.notificationReady,
+                    statusLabel = if (state.keepAlive.notificationReady) "已开启" else "未开启",
+                    actionLabel = if (state.keepAlive.notificationReady) "查看" else "去设置",
+                    onAction = onOpenNotificationSettings
+                )
+                HairlineDivider()
+                CheckItemRow(
+                    title = "开机自启动",
+                    subtitle = "重启手机后自动恢复后台守护",
+                    isReady = state.keepAlive.autoStartConfirmed,
+                    statusLabel = if (state.keepAlive.autoStartConfirmed) "已确认" else "待设置",
+                    actionLabel = "去设置",
+                    onAction = onOpenAutoStart
+                )
+                HairlineDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.subtleBlock.copy(alpha = 0.55f))
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Text(
+                        text = KeepAliveInspector.deviceBrandHint(),
+                        color = colors.inkSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "已在系统设置中开启自启动并锁定后台",
+                            color = colors.inkPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        CobaltSwitch(
+                            checked = state.config.autoStartConfirmed,
+                            onCheckedChange = onToggleAutoStartConfirmed
+                        )
+                    }
+                }
+            }
+        }
+
+        // 安卓 13+ 受限设置折叠指引
+        item {
+            UtilitySurfaceCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showRestrictedGuide = !showRestrictedGuide
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "安卓 13 及以上无障碍开关置灰怎么办？",
+                        color = colors.inkPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = if (showRestrictedGuide) "收起" else "展开",
+                        color = colors.cobalt,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                if (showRestrictedGuide) {
+                    HairlineDivider(startIndent = 0.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "1. 点击下方按钮打开「清屏」的系统应用详情页。",
+                            color = colors.inkSecondary,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = "2. 点击右上角「⋮」更多菜单，选择「允许受限设置」并验证锁屏密码。",
+                            color = colors.inkSecondary,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = "3. 返回系统「无障碍」页面，即可正常开启「清屏」。",
+                            color = colors.inkSecondary,
+                            fontSize = 12.sp
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.cobaltSoft)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenAppDetails()
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = "打开清屏应用详情页",
+                                color = colors.cobalt,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 应用白名单入口
+        item {
+            Column {
+                SectionLabel("应用白名单")
+                UtilitySurfaceCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onLoadInstalledApps()
+                                showWhitelistSheet = true
+                            }
+                            .padding(horizontal = 16.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (whitelistNames.isEmpty()) {
+                                    "管理不拦截的应用"
+                                } else {
+                                    "已保护 ${whitelistNames.size} 个应用"
+                                },
+                                color = colors.inkPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = if (whitelistNames.isEmpty()) {
+                                    "白名单内的应用不执行点击与拉回（微信、支付宝等已默认免误触拉回）"
+                                } else {
+                                    whitelistNames.take(5).joinToString("、") +
+                                        if (whitelistNames.size > 5) " 等" else ""
+                                },
+                                color = colors.inkSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = "管理 ›",
+                            color = colors.cobalt,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        // 常驻通知开关与纯离线声明
+        item {
+            Column {
+                SectionLabel("后台与隐私")
+                UtilitySurfaceCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "显示常驻守护通知",
+                                color = colors.inkPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "在通知栏展示今日拦截次数并增强保活",
+                                color = colors.inkSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                        CobaltSwitch(
+                            checked = state.config.keepAliveNotificationEnabled,
+                            onCheckedChange = onToggleKeepAliveNotification
+                        )
+                    }
+                    HairlineDivider()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "纯本地离线运行 · 零联网权限",
+                            color = colors.inkPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "清屏未申请网络权限，所有广告识别与统计数据均保存在本机，不会上传任何信息。",
+                            color = colors.inkSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showWhitelistSheet) {
+        WhitelistPickerSheet(
+            state = state,
+            appResolver = appResolver,
+            onDismiss = { showWhitelistSheet = false },
+            onToggleWhitelist = onToggleWhitelist
+        )
+    }
+}
+
+@Composable
+private fun CheckItemRow(
+    title: String,
+    subtitle: String,
+    isReady: Boolean,
+    statusLabel: String,
+    actionLabel: String,
+    onAction: () -> Unit
+) {
+    val colors = LocalQingPingColors.current
+    val haptic = LocalHapticFeedback.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onAction()
+            }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(if (isReady) colors.inkPrimary else colors.pendingBg),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = if (isReady) "✓" else "!",
+                color = if (isReady) colors.surface else colors.pendingText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = colors.inkPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                color = colors.inkSecondary,
+                fontSize = 12.sp
+            )
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text = statusLabel,
+                color = if (isReady) colors.inkSecondary else colors.pendingText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
+            if (!isReady || actionLabel == "去设置") {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = actionLabel,
+                    color = colors.cobalt,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WhitelistPickerSheet(
+    state: MainUiState,
+    appResolver: InstalledAppResolver,
+    onDismiss: () -> Unit,
+    onToggleWhitelist: (String) -> Unit
+) {
+    val colors = LocalQingPingColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var query by remember { mutableStateOf("") }
+
+    val filtered = remember(state.installedApps, query, state.config.whitelistPackages) {
+        val q = query.trim()
+        val list = if (q.isEmpty()) {
+            state.installedApps
+        } else {
+            state.installedApps.filter {
+                it.appName.contains(q, ignoreCase = true) ||
+                    it.packageName.contains(q, ignoreCase = true)
+            }
+        }
+        list.sortedByDescending { it.packageName in state.config.whitelistPackages }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp)
+        ) {
+            Text(
+                text = "应用白名单",
+                color = colors.inkPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "开启开关的应用将完全跳过拦截与防误触检测",
+                color = colors.inkSecondary,
+                fontSize = 12.sp
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("搜索应用名称或包名", color = colors.inkTertiary, fontSize = 14.sp) },
+                singleLine = true,
+                shape = RoundedCornerShape(10.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = colors.cobalt,
+                    unfocusedBorderColor = colors.hairline,
+                    focusedContainerColor = colors.canvas,
+                    unfocusedContainerColor = colors.canvas
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (!state.installedAppsLoaded) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("正在读取已安装应用…", color = colors.inkSecondary, fontSize = 13.sp)
+                }
+            } else if (filtered.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(180.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("未找到匹配的应用", color = colors.inkSecondary, fontSize = 13.sp)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(360.dp)
+                ) {
+                    itemsIndexed(filtered, key = { _, item -> item.packageName }) { idx, app ->
+                        val isProtected = app.packageName in state.config.whitelistPackages
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleWhitelist(app.packageName) }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AppIconBox(
+                                packageName = app.packageName,
+                                appName = app.appName,
+                                appResolver = appResolver,
+                                size = 36.dp
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = app.appName,
+                                    color = colors.inkPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = app.packageName,
+                                    color = colors.inkTertiary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            CobaltSwitch(
+                                checked = isProtected,
+                                onCheckedChange = { onToggleWhitelist(app.packageName) }
+                            )
+                        }
+                        if (idx < filtered.lastIndex) {
+                            HairlineDivider(startIndent = 48.dp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
