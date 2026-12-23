@@ -266,6 +266,65 @@ class QingPingEngineTest {
         assertEquals(MatchDecision.None, match(n = nodes.drop(1)))
     }
 
+    private val topAd = UiRect(24,100,400,173)
+    private val topSkip = UiRect(750,100,918,185)
+    private val bottomBadge = UiRect(24,1760,105,1810)
+    private val bottomCTA = UiRect(106,1450,839,1590)
+    private fun generic(n: List<UiNodeSnapshot>, pkg: String = "unlisted.example", active: Boolean = true,
+        on: Boolean = true) = SkipRuleMatcher(testConfig()).findMatch(pkg, "MainActivity", n, 946, 2048,
+            splashSkipEnabled=on, mistapGuardEnabled=true, withinSplashWindow=active)
+    private fun qqShape() = listOf(node(0, text="互动广告 | 已Wi-Fi预加载", bounds=topAd, clickable=false),
+        node(1, text="跳过 3", bounds=topSkip), node(2, text="翻转手机 跳转至修丽可京东自营旗舰店", bounds=bottomCTA))
+    private fun pinkShape() = listOf(node(0, text="广告", bounds=bottomBadge, clickable=false),
+        node(1, contentDescription="跳过 5", bounds=topSkip), node(2, text="摇一摇手机或点击按钮", bounds=bottomCTA),
+        node(3, text="跳转至详情页或第三方应用", bounds=UiRect(100,1600,830,1680)))
+
+    @Test fun genericSplashFindsIndependentButtonsForTwoBrowserShapesAndUnlistedPackages() {
+        for (pkg in listOf("device.browser", "qq.browser", "unlisted.example")) {
+            for (shape in listOf(pinkShape(), qqShape(), pinkShape().take(2) + node(2,
+                text="摇一摇手机或点击按钮 跳转至详情页或第三方应用", bounds=bottomCTA))) {
+                val result = generic(shape,pkg) as MatchDecision.ClickNode
+                assertEquals(1,result.nodeIndex)
+                assertTrue(result.semanticOnly)
+            }
+        }
+    }
+
+    @Test fun genericSplashSupportsSplitBadgeAndCountdownOnlyInOneButton() {
+        val button = UiRect(28,100,220,185)
+        val parts = listOf(node(0,text="互动广告",bounds=UiRect(420,100,550,175),clickable=false),
+            node(1,text="已Wi‑Fi预加载",bounds=UiRect(565,100,812,175),clickable=false),
+            node(2,bounds=button),node(3,text="跳过",bounds=UiRect(35,110,140,175),clickable=false,parentIndex=2),
+            node(4,text="3",bounds=UiRect(143,110,195,175),clickable=false,parentIndex=2))
+        assertEquals(2,(generic(parts) as MatchDecision.ClickNode).nodeIndex)
+        assertEquals(MatchDecision.None,generic(parts.take(4) + parts[4].copy(parentIndex=-1)))
+        assertEquals(MatchDecision.None,generic(parts + node(5,text="VIP",bounds=UiRect(180,115,213,170),parentIndex=2)))
+        assertEquals(MatchDecision.None,generic(parts + node(5,text="立即打开",bounds=button)))
+    }
+
+    @Test fun genericSplashAbstainsOnOrdinaryActionsAndUnusableOrAmbiguousTargets() {
+        val qq = qqShape()
+        for (normal in listOf("允许", "确认支付", "选择图片", "上传文件")) {
+            assertEquals(MatchDecision.None,generic(qq + node(3,text=normal,bounds=bottomBadge)))
+        }
+        for (shape in listOf(qq.take(1), qq + qq[1].copy(index=3,bounds=UiRect(440,110,640,180)),
+            qq.map { if (it.index == 1) it.copy(text="Skip 15s") else it },
+            qq.map { if (it.index == 1) it.copy(text="跳过登录") else it },
+            qq.map { if (it.index == 1) it.copy(isEnabled=false) else it },
+            qq.map { if (it.index == 1) it.copy(isClickable=false, parentIndex=-1) else it },
+            qq.map { if (it.index == 1) it.copy(bounds=UiRect(0,0,946,2048)) else it },
+            listOf(node(0,text="文中提到“互动广告 | 已Wi-Fi预加载”以及跳过 3", bounds=topAd),
+                node(1,text="跳过 3",bounds=topSkip)),
+            listOf(node(0,text="是否允许打开相册？"),node(1,text="取消"),node(2,text="跳过")))) {
+            assertEquals(MatchDecision.None,generic(shape))
+        }
+        assertEquals(MatchDecision.None,generic(qq,active=false))
+        assertEquals(MatchDecision.None,generic(qq,on=false))
+        assertFalse(SkipRuleMatcher(testConfig()).hasLaunchAdEvidence(qq))
+        val refused = generic(qq) as MatchDecision.ClickNode
+        assertFalse(refused.executeClick({ false },{ error("no gesture fallback") },{ error("no statistics") }))
+    }
+
     private fun youdao(nodes: List<UiNodeSnapshot>, pkg: String = "com.youdao.dict", inside: Boolean = true,
         enabled: Boolean = true, activity: String = "MainActivity") = SkipRuleMatcher(testConfig()).findMatch(
         pkg, activity, nodes, 1080, 2400, enabled, true, inside, inside)

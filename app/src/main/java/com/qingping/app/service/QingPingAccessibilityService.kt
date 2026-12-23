@@ -235,7 +235,7 @@ class QingPingAccessibilityService : AccessibilityService() {
                     label = decision.ruleLabel
                     val node = snapshotResult.rawNodes.getOrNull(decision.nodeIndex)
                     perform = { done -> decision.executeClick(
-                        verifiedSemanticClick = { clickCurrentSemanticNode(pkg, node, activeMatcher) },
+                        verifiedSemanticClick = { clickCurrentSemanticNode(pkg, node, activeMatcher, decision.ruleLabel) },
                         legacyClick = { performClickOrGesture(node, decision.bounds.centerX, decision.bounds.centerY,
                             screenW, screenH, done) }, onSemanticSuccess = done) }
                 }
@@ -324,7 +324,7 @@ class QingPingAccessibilityService : AccessibilityService() {
     }
 
     // Re-match the current window. A stale node may have been recycled into the VIP or ordinary UI.
-    private fun clickCurrentSemanticNode(pkg: String, original: AccessibilityNodeInfo?, matcher: SkipRuleMatcher): Boolean {
+    private fun clickCurrentSemanticNode(pkg: String, original: AccessibilityNodeInfo?, matcher: SkipRuleMatcher, ruleLabel: String): Boolean {
         if (original == null || !mistapJumpGuard.isWithinSplashWindow(pkg, SystemClock.elapsedRealtime())) return false
         val root = rootInActiveWindow ?: return false
         if (root.packageName?.toString() != pkg || root.windowId != original.windowId ||
@@ -338,7 +338,7 @@ class QingPingAccessibilityService : AccessibilityService() {
             val verified = matcher.findMatch(pkg, currentActivityName, fresh.nodes, w, h,
                 splashSkipEnabled = true, mistapGuardEnabled = false, withinSplashWindow = true) as? MatchDecision.ClickNode
                 ?: return false
-            if (!verified.semanticOnly) return false
+            if (!verified.semanticOnly || verified.ruleLabel != ruleLabel) return false
             val target = fresh.rawNodes.getOrNull(verified.nodeIndex) ?: return false
             return target == original && target.isVisibleToUser && target.isEnabled && target.isClickable &&
                 target.performAction(AccessibilityNodeInfo.ACTION_CLICK)

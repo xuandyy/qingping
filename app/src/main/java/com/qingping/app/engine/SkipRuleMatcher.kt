@@ -59,6 +59,14 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
     ): MatchDecision {
         if (nodes.isEmpty()) return MatchDecision.None
 
+        // Keep the stricter VIP-neighbour rule ahead of a generic disclosure, even if both are present.
+        if (packageName == "com.youdao.dict" && nodes.any { n -> n.isVisibleToUser &&
+                n.candidateLabels.any { youdaoVip.containsMatchIn(it) } }) {
+            return if (splashSkipEnabled && withinSplashWindow) findYoudaoSkip(nodes, screenWidth, screenHeight)
+                else MatchDecision.None
+        }
+        SplashAdDisclosure.match(nodes, screenWidth, screenHeight, splashSkipEnabled && withinSplashWindow)?.let { return it }
+
         // 1. 仅在保护窗内拦截外部跳转确认弹窗，且放行支付宝/微信等安全支付跳转
         if (mistapGuardEnabled && withinMistapDialogWindow) {
             val dialogMatch = findJumpConfirmationCancel(nodes, isAdActivity(activityName) || hasLaunchAdEvidence(nodes))
@@ -73,11 +81,6 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
         }
 
         val appRule = rules.appRulesByPackage[packageName]
-        // 有道的相邻付费入口只作证据。无法隔离两个目标时不再退回通用匹配/父节点。
-        if (packageName == "com.youdao.dict" && nodes.any { n -> n.isVisibleToUser &&
-                n.candidateLabels.any { youdaoVip.containsMatchIn(it) } }) {
-            return if (withinSplashWindow) findYoudaoSkip(nodes, screenWidth, screenHeight) else MatchDecision.None
-        }
         if (packageName == "com.Qunar" && withinSplashWindow &&
             hasLabel(nodes, "广告") && hasLabel(nodes, "点击跳转第三方应用")) {
             val close = nodes.firstOrNull { n ->
