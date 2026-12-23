@@ -290,6 +290,30 @@ class QingPingEngineTest {
         }
     }
 
+    @Test fun rotateAdRequiresIndependentBadgeBothInstructionPartsAndRealSkip() {
+        val badge = node(0, text="互动广告", bounds=UiRect(590, 105, 720, 160), clickable=false)
+        val skip = node(1, text="跳过 2", bounds=topSkip)
+        val motion = node(2, text="转动手机或点击", bounds=UiRect(220, 1400, 730, 1500), clickable=false)
+        val link = node(3, text="跳转详情页或第三方应用", bounds=UiRect(200, 1510, 753, 1590), clickable=false)
+        val split = listOf(badge, skip, motion, link)
+        for (scene in listOf(split, listOf(badge, skip, motion.copy(text="转动手机或点击 跳转详情页或第三方应用")),
+            split.map { if (it.index == 2) it.copy(text="翻转手机或点击按钮") else it })) {
+            val action = generic(scene) as MatchDecision.ClickNode
+            assertEquals(1,action.nodeIndex)
+            assertTrue(action.semanticOnly)
+            assertFalse(SkipRuleMatcher(testConfig()).hasLaunchAdEvidence(scene))
+        }
+        for (scene in listOf(split.dropLast(1), listOf(badge, skip, link), split.map {
+            if (it.index == 0) it.copy(text="广告设置") else it }, split.map {
+            if (it.index == 2) it.copy(text="请转动手机或点击重试") else it }, split.map {
+            if (it.index == 3) it.copy(text="跳转支付授权页") else it },
+            split.map { if (it.index == 3) it.copy(bounds=UiRect(80,195,750,245)) else it },
+            split + node(4,text="确认支付",bounds=bottomBadge),
+            split.map { if (it.index == 1) it.copy(isClickable=false) else it })) {
+            assertEquals(MatchDecision.None, generic(scene))
+        }
+    }
+
     @Test fun genericSplashSupportsSplitBadgeAndCountdownOnlyInOneButton() {
         val button = UiRect(28,100,220,185)
         val parts = listOf(node(0,text="互动广告",bounds=UiRect(420,100,550,175),clickable=false),

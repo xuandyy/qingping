@@ -8,8 +8,8 @@ internal object SplashAdDisclosure {
     private val preload = """已(?:Wi[-‐‑–]?Fi|WLAN)预加载"""
     private val header = Regex("""(?:开屏|互动)?广告[|｜·]$preload""", RegexOption.IGNORE_CASE)
     private val preloaded = Regex(preload, RegexOption.IGNORE_CASE)
-    private val motion = """(?:摇一摇(?:手机)?(?:或点击按钮)?|翻转手机)"""
-    private val link = """跳转[至到](?:详情页(?:或第三方应用)?|第三方应用|[\p{L}0-9·]{1,24}(?:旗舰店|专营店|店铺))"""
+    private val motion = """(?:摇一摇(?:手机)?|(?:转动|翻转)手机)(?:或点击(?:按钮)?)?"""
+    private val link = """跳转[至到]?(?:详情页(?:或第三方应用)?|第三方应用|[\p{L}0-9·]{1,24}(?:旗舰店|专营店|店铺))"""
     private val gestureLink = Regex(motion + link)
     private val gesture = Regex(motion)
     private val destination = Regex(link)

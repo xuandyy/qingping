@@ -18,13 +18,19 @@ import java.util.concurrent.TimeUnit
 /** Exercise actual Android widgets and semantic clicks; these fixtures are not third-party app tests. */
 @RunWith(AndroidJUnit4::class)
 class SplashWidgetTest {
-    @Test fun androidWidgetsSkipOnlyTheirOwnButtonInTwoAdvertTemplates() {
+    @Test fun androidWidgetsSkipOnlyTheirOwnButtonInThreeAdvertTemplates() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val ctx = instrumentation.targetContext
         val matcher = SkipRuleMatcher(SkipRuleConfig.fromJson(ctx.assets.open("skip_rules.json").bufferedReader().use { it.readText() }))
         val activity = instrumentation.startActivitySync(Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         try {
-            for (interactive in listOf(false, true)) {
+            data class Scene(val badge: String, val skip: String, val prompt: String, val link: String? = null)
+            val scenes = listOf(
+                Scene("广告", "跳过 5", "摇一摇手机或点击按钮 跳转至详情页或第三方应用"),
+                Scene("互动广告 | 已Wi-Fi预加载", "跳过 3", "翻转手机 跳转至修丽可京东自营旗舰店"),
+                Scene("互动广告", "跳过 2", "转动手机或点击", "跳转详情页或第三方应用")
+            )
+            for (scene in scenes) {
                 val clicked = CountDownLatch(1)
                 instrumentation.runOnMainSync {
                     val frame = FrameLayout(activity)
@@ -35,11 +41,16 @@ class SplashWidgetTest {
                         }
                         frame.addView(v, FrameLayout.LayoutParams(-2, -2, gravity).apply { setMargins(left, top, right, bottom) })
                     }
-                    label(if (interactive) "互动广告 | 已Wi-Fi预加载" else "广告",
-                        Gravity.LEFT or (if (interactive) Gravity.TOP else Gravity.BOTTOM), 25, 110, 0, 75)
-                    label(if (interactive) "翻转手机 跳转至修丽可京东自营旗舰店" else "摇一摇手机或点击按钮 跳转至详情页或第三方应用",
-                        Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, 0, 0, 280)
-                    label(if (interactive) "跳过 3" else "跳过 5", Gravity.TOP or Gravity.RIGHT, 0, 110, 35, 0) { clicked.countDown() }
+                    if (scene.link != null) {
+                        label("QQ浏览器", Gravity.LEFT or Gravity.TOP, 20, 110, 0, 0)
+                        label(scene.badge, Gravity.RIGHT or Gravity.TOP, 0, 110, 250, 0)
+                        label(scene.link, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, 0, 0, 180)
+                    } else {
+                        label(scene.badge, Gravity.LEFT or (if (scene.badge == "广告") Gravity.BOTTOM else Gravity.TOP),
+                            25, 110, 0, 75)
+                    }
+                    label(scene.prompt, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, 0, 0, 280)
+                    label(scene.skip, Gravity.TOP or Gravity.RIGHT, 0, 110, 35, 0) { clicked.countDown() }
                     activity.setContentView(frame)
                 }
                 val automation = instrumentation.uiAutomation
