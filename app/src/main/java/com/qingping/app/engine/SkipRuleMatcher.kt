@@ -72,6 +72,11 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
         }
 
         val appRule = rules.appRulesByPackage[packageName]
+        // 有道的相邻付费入口只作证据。无法隔离两个目标时不再退回通用匹配/父节点。
+        if (packageName == "com.youdao.dict" && nodes.any { n -> n.isVisibleToUser &&
+                n.candidateLabels.any { youdaoVip.containsMatchIn(it) } }) {
+            return if (withinSplashWindow) findYoudaoSkip(nodes, screenWidth, screenHeight) else MatchDecision.None
+        }
         if (packageName == "com.Qunar" && withinSplashWindow &&
             hasLabel(nodes, "广告") && hasLabel(nodes, "点击跳转第三方应用")) {
             val close = nodes.firstOrNull { n ->
@@ -139,6 +144,35 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
         }
 
         return MatchDecision.None
+    }
+
+    private val youdaoVip = Regex("""VIP\s*去广告""", RegexOption.IGNORE_CASE)
+    private val youdaoCountdown = Regex("""跳过\s*[0-9]\s*(?:[sS秒])?""")
+
+    private fun findYoudaoSkip(nodes: List<UiNodeSnapshot>, w: Int, h: Int): MatchDecision {
+        fun compactTop(b: UiRect) = b.isNonEmpty && b.left >= 0 && b.right <= w && b.top >= 0 &&
+            b.bottom <= h * 0.25f && b.width <= w * 0.37f && b.height <= h * 0.10f
+        fun beside(left: UiRect, right: UiRect) = left.right <= right.left &&
+            right.left - left.right <= w * 0.15f && left.centerY in right.top until right.bottom &&
+            right.centerY in left.top until left.bottom
+        val vips = nodes.filter { n -> n.isVisibleToUser && compactTop(n.bounds) &&
+            n.candidateLabels.any { youdaoVip.matches(it) } }
+        val skip = nodes.singleOrNull { n -> n.isVisibleToUser && n.isEnabled && compactTop(n.bounds) &&
+            n.candidateLabels.any { youdaoCountdown.matches(it) } &&
+            n.candidateLabels.none { youdaoVip.containsMatchIn(it) || isExcludedPhrase(it) } &&
+            vips.any { beside(n.bounds, it.bounds) } } ?: return MatchDecision.None
+
+        // 文字可能位于按钮内，绝不把包含右侧付费按钮的公共容器当点击目标。
+        val target = nodes[resolveClickableIndex(nodes, skip.index)]
+        val b = target.bounds
+        if (!target.isClickable || !target.isVisibleToUser || !target.isEnabled || !compactTop(b) ||
+            target.candidateLabels.any { youdaoVip.containsMatchIn(it) || isExcludedPhrase(it) } ||
+            b.left > skip.bounds.left || b.right < skip.bounds.right ||
+            b.top > skip.bounds.top || b.bottom < skip.bounds.bottom ||
+            vips.none { beside(b, it.bounds) } || vips.any { b.left < it.bounds.right &&
+                it.bounds.left < b.right && b.top < it.bounds.bottom && it.bounds.top < b.bottom })
+            return MatchDecision.None
+        return MatchDecision.ClickNode(target.index, b, BlockType.SPLASH_SKIP, "有道词典 · 开屏跳过倒计时")
     }
 
     private fun findJumpConfirmationCancel(nodes: List<UiNodeSnapshot>, adContext: Boolean): MatchDecision.ClickNode? {

@@ -266,6 +266,55 @@ class QingPingEngineTest {
         assertEquals(MatchDecision.None, match(n = nodes.drop(1)))
     }
 
+    private fun youdao(nodes: List<UiNodeSnapshot>, pkg: String = "com.youdao.dict", inside: Boolean = true,
+        enabled: Boolean = true, activity: String = "MainActivity") = SkipRuleMatcher(testConfig()).findMatch(
+        pkg, activity, nodes, 1080, 2400, enabled, true, inside, inside)
+
+    @Test
+    fun youdaoUsesSeparateTopCountdownNotScreenXOrSharedParent() {
+        for (x in listOf(320, 590, 650)) {
+            val button = node(0, bounds = UiRect(x, 100, x + 188, 175))
+            val label = node(1, contentDescription = "跳过 3", bounds = UiRect(x+10, 110, x+155, 165),
+                clickable = false, parentIndex = 0)
+            val vip = node(2, text = "VIP 去广告", bounds = UiRect(x+200, 100, x+415, 175))
+            assertEquals(MatchDecision.ClickNode(0, button.bounds, BlockType.SPLASH_SKIP, "有道词典 · 开屏跳过倒计时"),
+                youdao(listOf(button, label, vip)))
+            val direct = label.copy(isClickable = true)
+            assertEquals(1, (youdao(listOf(button, direct, vip)) as MatchDecision.ClickNode).nodeIndex)
+        }
+    }
+
+    @Test
+    fun youdaoRejectsVipAloneMergedOverlappingAndUnsafeContexts() {
+        val skip = node(0, text = "跳过 3", bounds = UiRect(590, 100, 785, 175))
+        val vip = node(1, text = "VIP去广告", bounds = UiRect(800, 100, 1000, 175))
+        val pair = listOf(skip, vip)
+        assertEquals(MatchDecision.None, youdao(pair, pkg = "chat"))
+        assertEquals(MatchDecision.None, youdao(pair, inside = false, activity = "AdActivity"))
+        assertEquals(MatchDecision.None, youdao(pair, enabled = false))
+        for (bad in listOf(listOf(vip.copy(index=0)), listOf(skip),
+            listOf(skip.copy(contentDescription="VIP去广告"), vip),
+            listOf(skip.copy(text="跳过 3 VIP去广告")),
+            listOf(skip.copy(text="跳过此步骤"), vip),
+            listOf(skip.copy(isEnabled=false), vip),
+            listOf(skip, vip.copy(isVisibleToUser=false)),
+            listOf(skip, vip.copy(bounds=UiRect(700, 100, 1000, 175))),
+            listOf(skip, vip.copy(bounds=UiRect(800, 300, 1000, 375))),
+            listOf(skip.copy(bounds=UiRect(590, 1100, 785, 1175)), vip.copy(bounds=UiRect(800, 1100, 1000, 1175))),
+            listOf(skip.copy(isClickable=false, parentIndex=2), vip.copy(parentIndex=2),
+                node(2, bounds=UiRect(585, 95, 1005, 180))))) {
+            assertEquals(MatchDecision.None, youdao(bad))
+        }
+    }
+
+    @Test
+    fun legacyMarkedSingleSkipStillWorksWithoutYoudaoVip() {
+        val single = node(0, text = "跳过 3")
+        val marked = listOf(single, node(1, text = "广告"))
+        for (pkg in listOf("com.youdao.dict", "com.example.news"))
+            assertEquals(0, (youdao(marked, pkg) as MatchDecision.ClickNode).nodeIndex)
+    }
+
     @Test
     fun genericUploadSheetNotCancelledAndPermissionIsNotLiveness() {
         val m = SkipRuleMatcher(testConfig())
