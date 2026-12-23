@@ -91,6 +91,7 @@ class QingPingRepository(context: Context, private val db: QingPingDatabaseHelpe
         }
     }
 
+    @Synchronized
     fun getSummary(nowMs: Long = System.currentTimeMillis()): StatsSummary =
         db.querySummary(nowMs).also { displayTotals = QingPingDatabaseHelper.startOfDayMs(nowMs) to it }
 
@@ -103,17 +104,21 @@ class QingPingRepository(context: Context, private val db: QingPingDatabaseHelpe
     fun getRecentEvents(packageName: String, limit: Int = 20): List<BlockEvent> =
         db.queryRecentEvents(packageName, limit)
 
+    @Synchronized
     fun clearAppStats(packageName: String): Int {
         val deleted = db.deleteAppStats(packageName)
         if (deleted > 0) {
+            displayTotals = null
             _statsVersion.update { it + 1L }
         }
         return deleted
     }
 
+    @Synchronized
     fun clearAllStats(): Int {
         val deleted = db.clearAllStats()
         if (deleted > 0) {
+            displayTotals = null
             _statsVersion.update { it + 1L }
         }
         return deleted

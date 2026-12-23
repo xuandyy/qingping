@@ -16,6 +16,31 @@ import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class StatsPersistenceTest {
+    @Test fun clearingOneAppOrAllStatsInvalidatesNotificationCounts() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "stats-clear-test-${UUID.randomUUID()}.db"
+        val db = QingPingDatabaseHelper(context, name)
+        try {
+            val repo = QingPingRepository(context, db)
+            val inserted = CountDownLatch(2)
+            for (pkg in listOf("fixture.one", "fixture.two")) {
+                repo.recordBlockAsync(pkg, BlockType.SPLASH_SKIP, "广告跳过控件") { inserted.countDown() }
+            }
+            assertTrue(inserted.await(10, TimeUnit.SECONDS))
+            assertEquals(2, repo.notificationTotals()?.totalCount)
+            assertEquals(1, repo.clearAppStats("fixture.one"))
+            assertNull(repo.notificationTotals())
+            assertEquals(1, repo.getSummary().totalCount)
+            assertEquals(1, repo.notificationTotals()?.totalCount)
+            assertEquals(1, repo.clearAllStats())
+            assertNull(repo.notificationTotals())
+            assertEquals(0, repo.getSummary().totalCount)
+        } finally {
+            db.close()
+            context.deleteDatabase(name)
+        }
+    }
+
     @Test fun storedOnceSurvivesReopenAndRejectedInsertIsNotCounted() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "stats-test-${UUID.randomUUID()}.db"
