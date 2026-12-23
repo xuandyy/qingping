@@ -29,10 +29,8 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
         option = RegexOption.IGNORE_CASE
     )
 
-    private val splashActivityHintRegex = Regex(
-        pattern = """splash|welcome|launch|startup|advert|adactivity""",
-        option = RegexOption.IGNORE_CASE
-    )
+    private val adActivityNames = setOf("AdActivity", "AdvertActivity", "SplashAdActivity", "AdSplashActivity")
+    fun isAdActivity(name: String?): Boolean = name?.substringAfterLast('.') in adActivityNames
 
     private val closeCountdown = Regex("""^关闭\s*[0-9]\s*(?:秒|[sS])?$""")
     private fun hasLabel(nodes: List<UiNodeSnapshot>, label: String) = nodes.any {
@@ -62,16 +60,13 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
 
         // 1. 仅在保护窗内拦截外部跳转确认弹窗，且放行支付宝/微信等安全支付跳转
         if (mistapGuardEnabled && withinMistapDialogWindow) {
-            val explicitAdActivity = activityName?.let { Regex("""(?:AdActivity|AdvertActivity)$""",
-                RegexOption.IGNORE_CASE).containsMatchIn(it.substringAfterLast('.')) } == true
-            val dialogMatch = findJumpConfirmationCancel(nodes, explicitAdActivity || hasLaunchAdEvidence(nodes))
+            val dialogMatch = findJumpConfirmationCancel(nodes, isAdActivity(activityName) || hasLaunchAdEvidence(nodes))
             if (dialogMatch != null) return dialogMatch
         }
 
         if (!splashSkipEnabled) return MatchDecision.None
 
-        val isSplashActivity = !activityName.isNullOrBlank() &&
-            splashActivityHintRegex.containsMatchIn(activityName)
+        val isSplashActivity = isAdActivity(activityName)
         if (!withinSplashWindow && !isSplashActivity) {
             return MatchDecision.None
         }
@@ -116,13 +111,14 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
 
         for (node in nodes) {
             val matchedLabel = matchSkipLabel(node, chineseKeywords, screenWidth, screenHeight)
-            if (matchedLabel != null) {
+            if (matchedLabel != null && (isSplashActivity || hasLaunchAdEvidence(nodes) ||
+                    matchedLabel in setOf("跳过广告", "关闭广告", "跳过开屏"))) {
                 val clickIdx = resolveClickableIndex(nodes, node.index)
                 return MatchDecision.ClickNode(
                     nodeIndex = clickIdx,
                     bounds = nodes[clickIdx].bounds,
                     blockType = BlockType.SPLASH_SKIP,
-                    ruleLabel = "关键词匹配 · ${matchedLabel.take(10)}"
+                    ruleLabel = "广告跳过控件"
                 )
             }
         }
@@ -160,13 +156,7 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
         }
         if (!hasJumpHint) return null
         // Generic "是否允许打开 + 取消" also appears in legitimate upload/share flows.
-        val namesAdDestination = visibleLabels.any { text ->
-            rules.jumpDialogHints.any { hint ->
-                (hint.startsWith("前往") || hint.startsWith("打开")) &&
-                    hint !in setOf("打开第三方应用", "打开外部应用") && text.contains(hint)
-            }
-        }
-        if (!adContext && !namesAdDestination) return null
+        if (!adContext) return null
 
         // 如果弹窗明确提示前往支付宝/微信/云闪付等安全支付或常用工具，放行不拦截
         val mentionsSafeTarget = visibleLabels.any { label ->
@@ -184,12 +174,11 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
         } ?: return null
 
         val clickIdx = resolveClickableIndex(nodes, cancelNode.index)
-        val cancelText = cancelNode.candidateLabels.firstOrNull().orEmpty().ifBlank { "取消" }
         return MatchDecision.ClickNode(
             nodeIndex = clickIdx,
             bounds = nodes[clickIdx].bounds,
             blockType = BlockType.DIALOG_CANCEL,
-            ruleLabel = "跳转弹窗取消 · $cancelText"
+            ruleLabel = "广告跳转确认窗取消"
         )
     }
 
@@ -211,8 +200,7 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
             if (countdownSkipRegex.matches(label)) return label
 
             val matchedCn = chineseKeywords.any { kw ->
-                label.equals(kw, ignoreCase = true) ||
-                    (label.contains(kw, ignoreCase = true) && label.length <= kw.length + 4)
+                label.equals(kw, ignoreCase = true)
             }
             if (matchedCn) return label
         }

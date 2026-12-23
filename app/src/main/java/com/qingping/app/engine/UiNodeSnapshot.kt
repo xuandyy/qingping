@@ -75,13 +75,20 @@ object AccessibilityNodeMapper {
         fun traverse(node: AccessibilityNodeInfo, parentIndex: Int, depth: Int) {
             if (depth > MAX_DEPTH || snapshots.size >= MAX_NODES) return
             val currentIndex = snapshots.size
+            if (node.isPassword || node.isEditable) {
+                // Never inspect typed text, passwords or their descendants.
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    @Suppress("DEPRECATION") node.recycle()
+                }
+                return
+            }
             node.getBoundsInScreen(rect)
             snapshots.add(
                 UiNodeSnapshot(
                     index = currentIndex,
                     viewId = node.viewIdResourceName,
-                    text = node.text?.toString(),
-                    contentDescription = node.contentDescription?.toString(),
+                    text = node.text?.takeIf { it.length <= 90 }?.toString(),
+                    contentDescription = node.contentDescription?.takeIf { it.length <= 90 }?.toString(),
                     className = node.className?.toString(),
                     bounds = UiRect(rect.left, rect.top, rect.right, rect.bottom),
                     isClickable = node.isClickable,

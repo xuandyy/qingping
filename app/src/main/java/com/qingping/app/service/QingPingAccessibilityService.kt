@@ -70,7 +70,11 @@ class QingPingAccessibilityService : AccessibilityService() {
         val eventPkg = event.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return
         val repo = QingPingApp.from(this).repository
         val config = repo.config.value
-        if (!config.masterEnabled) return
+        if (!config.masterEnabled || (!config.splashSkipEnabled && !config.mistapGuardEnabled)) {
+            mistapJumpGuard.reset()
+            mainHandler.removeCallbacks(trailingScanRunnable)
+            return
+        }
 
         val elapsedNow = SystemClock.elapsedRealtime()
         refreshDynamicPackages(force = false, elapsedNow = elapsedNow)
@@ -143,7 +147,7 @@ class QingPingAccessibilityService : AccessibilityService() {
                 repo.recordBlockAsync(
                     packageName = pullback.sourcePackage,
                     blockType = BlockType.MISTAP_PULLBACK,
-                    ruleLabel = "误触跳转拉回 · 拦截前往 $targetLabel",
+                    ruleLabel = "开屏广告跨应用拉回",
                     targetPackage = pullback.targetPackage,
                     timestampMs = System.currentTimeMillis()
                 ) {
@@ -177,7 +181,7 @@ class QingPingAccessibilityService : AccessibilityService() {
         val activeMatcher = matcher ?: return
         val repo = QingPingApp.from(this).repository
         val config = repo.config.value
-        if (!config.masterEnabled) return
+        if (!config.masterEnabled || (!config.splashSkipEnabled && !config.mistapGuardEnabled)) return
         val root = rootInActiveWindow ?: return
         val activePkg = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: expectedPkg
         if (activePkg != expectedPkg || isSystemSelection(activePkg) || shouldSkipScanningPackage(activePkg, config.whitelistPackages)) {
@@ -196,10 +200,18 @@ class QingPingAccessibilityService : AccessibilityService() {
     ) {
         val repo = QingPingApp.from(this).repository
         val config = repo.config.value
+        val withinSplash = mistapJumpGuard.isWithinSplashWindow(pkg, elapsedNow)
+        val withinDialog = mistapJumpGuard.isWithinDialogWindow(pkg, elapsedNow, config.mistapWindowSeconds)
+        if ((!config.splashSkipEnabled || (!withinSplash && !activeMatcher.isAdActivity(currentActivityName))) &&
+            (!config.mistapGuardEnabled || (!withinSplash && !withinDialog))) {
+            recycleSingleLegacyNode(root)
+            return
+        }
         val snapshotResult = AccessibilityNodeMapper.capture(root)
         try {
             val (screenW, screenH) = getRealScreenSize()
-            mistapJumpGuard.observeAd(pkg, elapsedNow, activeMatcher.hasLaunchAdEvidence(snapshotResult.nodes))
+            if (config.mistapGuardEnabled && withinSplash)
+                mistapJumpGuard.observeAd(pkg, elapsedNow, activeMatcher.hasLaunchAdEvidence(snapshotResult.nodes) || activeMatcher.isAdActivity(currentActivityName))
             val decision = activeMatcher.findMatch(
                 packageName = pkg,
                 activityName = currentActivityName,
@@ -208,72 +220,41 @@ class QingPingAccessibilityService : AccessibilityService() {
                 screenHeight = screenH,
                 splashSkipEnabled = config.splashSkipEnabled,
                 mistapGuardEnabled = config.mistapGuardEnabled,
-                withinSplashWindow = mistapJumpGuard.isWithinSplashWindow(pkg, elapsedNow),
-                withinMistapDialogWindow = mistapJumpGuard.isWithinDialogWindow(
-                    pkg,
-                    elapsedNow,
-                    config.mistapWindowSeconds
-                )
+                withinSplashWindow = withinSplash,
+                withinMistapDialogWindow = withinDialog
             )
 
+            if (decision == MatchDecision.None) return
+            val type: BlockType
+            val label: String
+            val perform: ((() -> Unit)) -> Boolean
             when (decision) {
                 is MatchDecision.ClickNode -> {
-                    val cooldownKey = "$pkg:${decision.blockType.dbValue}"
-                    if (!cooldownTracker.canTrigger(cooldownKey, elapsedNow)) return
-
-                    val targetNode = snapshotResult.rawNodes.getOrNull(decision.nodeIndex)
-                    val clicked = performClickOrGesture(
-                        node = targetNode,
-                        centerX = decision.bounds.centerX,
-                        centerY = decision.bounds.centerY,
-                        screenW = screenW,
-                        screenH = screenH
-                    )
-                    if (clicked) {
-                        cooldownTracker.record(cooldownKey, elapsedNow)
-                        repo.recordBlockAsync(
-                            packageName = pkg,
-                            blockType = decision.blockType,
-                            ruleLabel = decision.ruleLabel,
-                            timestampMs = System.currentTimeMillis()
-                        ) {
-                            GuardianForegroundService.sync(this, allowStartNew = false)
-                        }
-                        val tip = if (decision.blockType == BlockType.DIALOG_CANCEL) {
-                            "已拦截外部跳转弹窗"
-                        } else {
-                            "已跳过开屏广告"
-                        }
-                        showSubtleToast(tip, config.toastFeedbackEnabled)
-                    }
+                    type = decision.blockType
+                    label = decision.ruleLabel
+                    val node = snapshotResult.rawNodes.getOrNull(decision.nodeIndex)
+                    perform = { done -> performClickOrGesture(node, decision.bounds.centerX, decision.bounds.centerY,
+                        screenW, screenH, done) }
                 }
-
                 is MatchDecision.TapNormalized -> {
-                    val cooldownKey = "$pkg:${decision.blockType.dbValue}:tap"
-                    if (!cooldownTracker.canTrigger(cooldownKey, elapsedNow, cooldownMs = 2_000L)) return
+                    type = decision.blockType
+                    label = decision.ruleLabel
                     val x = (decision.xRatio * screenW).toInt()
                     val y = (decision.yRatio * screenH).toInt()
-                    val tapped = if (x in 1 until screenW && y in 1 until screenH) {
-                        dispatchTapGesture(x, y)
-                    } else {
-                        false
-                    }
-                    if (tapped) {
-                        cooldownTracker.record(cooldownKey, elapsedNow)
-                        repo.recordBlockAsync(
-                            packageName = pkg,
-                            blockType = decision.blockType,
-                            ruleLabel = decision.ruleLabel,
-                            timestampMs = System.currentTimeMillis()
-                        ) {
-                            GuardianForegroundService.sync(this, allowStartNew = false)
-                        }
-                        showSubtleToast("已跳过开屏广告", config.toastFeedbackEnabled)
-                    }
+                    perform = { done -> x in 1 until screenW && y in 1 until screenH && dispatchTapGesture(x, y, done) }
                 }
-
-                MatchDecision.None -> Unit
+                MatchDecision.None -> return
             }
+            val key = "$pkg:${type.dbValue}"
+            val cooldown = if (decision is MatchDecision.TapNormalized) 2_000L else 1_500L
+            if (!cooldownTracker.canTrigger(key, elapsedNow, cooldown)) return
+            if (perform {
+                    repo.recordBlockAsync(pkg, type, label, timestampMs = System.currentTimeMillis()) {
+                        GuardianForegroundService.sync(this, allowStartNew = false)
+                    }
+                    val tip = if (type == BlockType.DIALOG_CANCEL) "已执行取消跳转" else "已执行跳过操作"
+                    showSubtleToast(tip, config.toastFeedbackEnabled)
+                }) cooldownTracker.record(key, elapsedNow)
         } finally {
             snapshotResult.recycleLegacyNodes()
         }
@@ -344,25 +325,31 @@ class QingPingAccessibilityService : AccessibilityService() {
         centerX: Int,
         centerY: Int,
         screenW: Int,
-        screenH: Int
+        screenH: Int,
+        done: () -> Unit
     ): Boolean {
         if (node != null && node.isClickable) {
             if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                done()
                 return true
             }
         }
         return if (centerX in 1 until screenW && centerY in 1 until screenH) {
-            dispatchTapGesture(centerX, centerY)
+            dispatchTapGesture(centerX, centerY, done)
         } else {
             false
         }
     }
 
-    private fun dispatchTapGesture(x: Int, y: Int): Boolean {
+    private fun dispatchTapGesture(x: Int, y: Int, done: () -> Unit): Boolean {
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 45L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        return dispatchGesture(gesture, null, null)
+        val result = com.qingping.app.engine.ActionCompletion(done)
+        return dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) = result.finish(true)
+            override fun onCancelled(gestureDescription: GestureDescription?) = result.finish(false)
+        }, mainHandler)
     }
 
     private fun recycleSingleLegacyNode(node: AccessibilityNodeInfo) {

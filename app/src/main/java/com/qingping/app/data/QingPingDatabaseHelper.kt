@@ -11,8 +11,8 @@ import com.qingping.app.model.StatsRange
 import com.qingping.app.model.StatsSummary
 import java.util.Calendar
 
-class QingPingDatabaseHelper(context: Context) :
-    SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+class QingPingDatabaseHelper(context: Context, databaseName: String = DB_NAME) :
+    SQLiteOpenHelper(context, databaseName, null, DB_VERSION) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -45,7 +45,7 @@ class QingPingDatabaseHelper(context: Context) :
         val values = ContentValues().apply {
             put("package_name", event.packageName)
             put("block_type", event.blockType.dbValue)
-            put("rule_label", event.ruleLabel)
+            put("rule_label", event.ruleLabel.take(64))
             put("target_package", event.targetPackage)
             put("timestamp_ms", event.timestampMs)
         }

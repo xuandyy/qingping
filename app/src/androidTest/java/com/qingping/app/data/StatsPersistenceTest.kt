@@ -1,0 +1,48 @@
+package com.qingping.app.data
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.qingping.app.model.BlockType
+import com.qingping.app.model.StatsRange
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+@RunWith(AndroidJUnit4::class)
+class StatsPersistenceTest {
+    @Test fun storedOnceSurvivesReopenAndRejectedInsertIsNotCounted() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "stats-test-${UUID.randomUUID()}.db"
+        val db = QingPingDatabaseHelper(context, name)
+        try {
+            val repo = QingPingRepository(context, db)
+            val inserted = CountDownLatch(1)
+            repo.recordBlockAsync("fixture.chat", BlockType.MISTAP_PULLBACK, "开屏广告跨应用拉回", "fixture.other") {
+                inserted.countDown()
+            }
+            assertTrue(inserted.await(10, TimeUnit.SECONDS))
+            assertEquals(1L, repo.statsVersion.value)
+            assertEquals(1, repo.getSummary().todayCount)
+            assertEquals(1, repo.getAppStats(StatsRange.ALL).single().mistapCount)
+            val reopened = QingPingDatabaseHelper(context, name)
+            try {
+                assertEquals("fixture.other", reopened.queryRecentEvents("fixture.chat").single().targetPackage)
+                assertEquals(1, reopened.querySummary(System.currentTimeMillis()).totalCount)
+            } finally { reopened.close() }
+            db.writableDatabase.execSQL("CREATE TRIGGER reject_event BEFORE INSERT ON block_events BEGIN SELECT RAISE(ABORT, 'test'); END")
+            repo.recordBlockAsync("fixture.chat", BlockType.SPLASH_SKIP, "广告跳过控件")
+            runBlocking { withTimeout(10_000L) { repo.writeIssue.first { it } } }
+            assertEquals(1L, repo.statsVersion.value)
+            assertEquals(1, repo.getSummary().totalCount)
+        } finally {
+            db.close()
+            context.deleteDatabase(name)
+        }
+    }
+}

@@ -29,6 +29,7 @@ data class MainUiState(
     val config: AppConfig = AppConfig(),
     val keepAlive: KeepAliveStatus = KeepAliveStatus(),
     val summary: StatsSummary = StatsSummary(),
+    val statsReadIssue: Boolean = false,
     val statsWriteIssue: Boolean = false,
     val selectedRange: StatsRange = StatsRange.ALL,
     val rangeTotal: Int = 0,
@@ -85,14 +86,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.collect { (core, installed, writeIssue) ->
                 val (config, range) = core
                 val keepAlive = KeepAliveInspector.inspect(appContext, config)
-                val (summary, stats, whitelistNames) = withContext(Dispatchers.IO) {
+                val read = try { withContext(Dispatchers.IO) {
                     val now = System.currentTimeMillis()
                     Triple(
                         repo.getSummary(now),
                         repo.getAppStats(range, now),
                         config.whitelistPackages.map { appResolver.resolveAppName(it) }.sorted()
                     )
+                } } catch (_: android.database.SQLException) { null }
+                if (read == null) {
+                    _uiState.update { it.copy(config = config, keepAlive = keepAlive, statsReadIssue = true, statsWriteIssue = writeIssue) }
+                    return@collect
                 }
+                val (summary, stats, whitelistNames) = read
 
                 var rangeTotal = 0
                 var rangeSplash = 0

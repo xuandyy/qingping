@@ -59,7 +59,7 @@ class QingPingEngineTest {
             val decision = matcher.findMatch(
                 packageName = "com.example.news",
                 activityName = "SplashActivity",
-                nodes = listOf(node(0, text = label)),
+                nodes = listOf(node(0, text = label), node(1, text = "广告")),
                 screenWidth = 1080,
                 screenHeight = 2400,
                 splashSkipEnabled = true,
@@ -277,6 +277,34 @@ class QingPingEngineTest {
         assertFalse(permitted.notificationReady)
         assertTrue(permitted.copy(accessibilityServiceAlive = true).accessibilityReady)
         assertTrue(permitted.copy(foregroundServiceRunning = true).notificationReady)
+    }
+
+    @Test
+    fun normalUploadDownloadSkipAndUserLinksAreNotAds() {
+        val matcher = SkipRuleMatcher(testConfig())
+        for (cls in listOf("UploadActivity", "DownloadActivity", "WelcomeActivity", "SplashActivity")) {
+            for (inside in listOf(true, false)) {
+                assertEquals(MatchDecision.None, matcher.findMatch("chat", cls,
+                    listOf(node(0, text = "Skip")), 1080, 2400, true, true, inside, inside))
+                assertEquals(MatchDecision.None, matcher.findMatch("chat", cls,
+                    listOf(node(0, text = "前往淘宝"), node(1, text = "取消")), 1080, 2400, true, true, inside, inside))
+            }
+        }
+        val labels = listOf(node(0, text = "业务秘密", contentDescription = "取消"),
+            node(1, text = "是否允许打开外部应用"))
+        val d = matcher.findMatch("reader", "AdActivity", labels, 1080, 2400, true, true)
+        assertEquals("广告跳转确认窗取消", (d as MatchDecision.ClickNode).ruleLabel)
+    }
+
+    @Test
+    fun cancelledAndDuplicateGestureCompletionsNeverCount() {
+        var writes = 0
+        val cancelled = ActionCompletion { writes++ }
+        cancelled.finish(false); cancelled.finish(true)
+        assertEquals(0, writes)
+        val complete = ActionCompletion { writes++ }
+        complete.finish(true); complete.finish(true)
+        assertEquals(1, writes)
     }
 
     @Test

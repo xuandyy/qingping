@@ -27,7 +27,9 @@ class GuardianForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val fromBoot = intent?.getBooleanExtra("fromBoot", false) == true
         if (!canShowGuardian(this)) {
+            saveRecovery(this, "未启动：请核对授权与通知", fromBoot)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -43,9 +45,9 @@ class GuardianForegroundService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
             _isRunning.value = true
-            saveRecovery(this, "守护通知已启动")
+            saveRecovery(this, "守护通知已启动", fromBoot)
         } catch (e: Exception) {
-            saveRecovery(this, "守护通知启动失败：" + e.javaClass.simpleName)
+            saveRecovery(this, "守护通知启动失败：" + e.javaClass.simpleName, fromBoot)
             _isRunning.value = false
             stopSelf()
             return START_NOT_STICKY
@@ -69,13 +71,17 @@ class GuardianForegroundService : Service() {
 
         private val _recoveryChange = MutableStateFlow(0L)
         val recoveryChange: StateFlow<Long> = _recoveryChange.asStateFlow()
-        fun lastRecovery(context: Context): String? =
-            context.getSharedPreferences("guardian_status", Context.MODE_PRIVATE).getString("last", null)
+        private const val BOOT = "开机或更新"
+        private const val NORMAL = "应用或服务请求"
+        fun lastRecovery(context: Context): String? {
+            val prefs = context.getSharedPreferences("guardian_status", Context.MODE_PRIVATE)
+            return listOfNotNull(prefs.getString("boot", null), prefs.getString("last", null)).joinToString("\n").ifBlank { null }
+        }
 
-        private fun saveRecovery(context: Context, text: String) {
+        private fun saveRecovery(context: Context, text: String, boot: Boolean = false) {
             val time = java.text.DateFormat.getDateTimeInstance().format(java.util.Date())
             context.getSharedPreferences("guardian_status", Context.MODE_PRIVATE).edit()
-                .putString("last", "$time · $text").apply()
+                .putString(if (boot) "boot" else "last", "$time · ${if (boot) BOOT else NORMAL}：$text").apply()
             _recoveryChange.value += 1L
         }
 
@@ -106,7 +112,7 @@ class GuardianForegroundService : Service() {
         private fun buildNotification(context: Context): Notification {
             val repo = QingPingApp.from(context).repository
             val config = repo.config.value
-            val summary = repo.getSummary()
+            val summary = repo.notificationTotals() // No SQLite I/O on the service/main thread.
             val serviceAlive = QingPingAccessibilityService.isRunning.value
 
             val title = when {
@@ -117,6 +123,7 @@ class GuardianForegroundService : Service() {
 
             val text = when {
                 !serviceAlive -> "点此查看无障碍授权及连接状态"
+                summary == null -> "已连接 · 点此查看拦截记录"
                 else -> "今日已拦截 ${summary.todayCount} 次 · 累计 ${summary.totalCount} 次"
             }
 
@@ -150,7 +157,7 @@ class GuardianForegroundService : Service() {
         fun sync(context: Context, allowStartNew: Boolean = true, fromBoot: Boolean = false) {
             val appContext = context.applicationContext
             if (!canShowGuardian(appContext)) {
-                if (fromBoot) saveRecovery(appContext, "未启动常驻通知：请核对守护开关、无障碍与通知设置")
+                if (fromBoot) saveRecovery(appContext, "未启动常驻通知：请核对守护开关、无障碍与通知设置", true)
                 if (_isRunning.value) stop(appContext)
                 return
             }
@@ -160,20 +167,21 @@ class GuardianForegroundService : Service() {
                     ensureChannel(appContext)
                     val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                     manager.notify(NOTIFICATION_ID, buildNotification(appContext))
+                    if (fromBoot) saveRecovery(appContext, "常驻通知已运行", true)
                 } catch (e: Exception) {
-                    saveRecovery(appContext, "通知刷新失败：" + e.javaClass.simpleName)
+                    saveRecovery(appContext, "通知刷新失败：" + e.javaClass.simpleName, fromBoot)
                 }
             } else if (allowStartNew) {
-                startNew(appContext)
+                startNew(appContext, fromBoot)
             }
         }
 
-        private fun startNew(context: Context) {
-            val intent = Intent(context, GuardianForegroundService::class.java)
+        private fun startNew(context: Context, fromBoot: Boolean) {
+            val intent = Intent(context, GuardianForegroundService::class.java).putExtra("fromBoot", fromBoot)
             try {
                 context.startForegroundService(intent)
             } catch (e: Exception) {
-                saveRecovery(context, "系统未启动守护通知：" + e.javaClass.simpleName)
+                saveRecovery(context, "系统未启动守护通知：" + e.javaClass.simpleName, fromBoot)
             }
         }
 

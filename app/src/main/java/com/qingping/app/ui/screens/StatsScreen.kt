@@ -157,10 +157,13 @@ fun StatsScreen(
             }
         }
 
+        if (state.statsReadIssue) {
+            item { Text("暂时无法读取本机统计；当前显示的不是最新结果。", color = colors.inkSecondary) }
+        }
         if (state.statsWriteIssue) {
             item { Text("最近一条记录未能保存，统计可能不完整。请检查本机可用空间。", color = colors.inkSecondary) }
         }
-        if (state.appStats.isEmpty()) {
+        if (state.appStats.isEmpty() && !state.statsReadIssue) {
             item {
                 UtilitySurfaceCard {
                     Column(
@@ -369,10 +372,16 @@ private fun AppStatDetailSheet(
     val haptic = LocalHapticFeedback.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var recentEvents by remember(stat.packageName) { mutableStateOf<List<BlockEvent>?>(null) }
+    var detailReadError by remember(stat.packageName) { mutableStateOf(false) }
     val timeFormatter = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA) }
 
     LaunchedEffect(stat.packageName, stat.totalCount, stat.lastBlockedAt) {
-        recentEvents = loadRecentEvents(stat.packageName)
+        try {
+            recentEvents = loadRecentEvents(stat.packageName)
+            detailReadError = false
+        } catch (_: android.database.SQLException) {
+            detailReadError = true
+        }
     }
 
     ModalBottomSheet(
@@ -470,6 +479,7 @@ private fun AppStatDetailSheet(
 
             val loaded = recentEvents
             when {
+                detailReadError -> Text("暂时无法读取本机明细。", color = colors.inkSecondary)
                 loaded == null -> {
                     Box(
                         modifier = Modifier

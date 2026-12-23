@@ -14,16 +14,19 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.Executors
 
-class QingPingRepository(context: Context) {
+class QingPingRepository(context: Context, private val db: QingPingDatabaseHelper = QingPingDatabaseHelper(context.applicationContext)) {
 
     private val appContext = context.applicationContext
     val prefs = QingPingPrefs(appContext)
-    private val db = QingPingDatabaseHelper(appContext)
     val appResolver = InstalledAppResolver(appContext)
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
     val ruleConfig: SkipRuleConfig = loadBundledRules()
 
+    @Volatile private var displayTotals: Pair<Long, StatsSummary>? = null
+    fun notificationTotals(): StatsSummary? = displayTotals?.takeIf {
+        it.first == QingPingDatabaseHelper.startOfDayMs(System.currentTimeMillis())
+    }?.second
     private val _writeIssue = MutableStateFlow(false)
     val writeIssue: StateFlow<Boolean> = _writeIssue.asStateFlow()
     private val _statsVersion = MutableStateFlow(0L)
@@ -82,12 +85,14 @@ class QingPingRepository(context: Context) {
                 return@execute
             }
             _writeIssue.value = false
+            try { getSummary() } catch (_: android.database.SQLException) { displayTotals = null }
             _statsVersion.update { it + 1L }
             onRecorded?.invoke()
         }
     }
 
-    fun getSummary(nowMs: Long = System.currentTimeMillis()): StatsSummary = db.querySummary(nowMs)
+    fun getSummary(nowMs: Long = System.currentTimeMillis()): StatsSummary =
+        db.querySummary(nowMs).also { displayTotals = QingPingDatabaseHelper.startOfDayMs(nowMs) to it }
 
     fun getAppStats(range: StatsRange, nowMs: Long = System.currentTimeMillis()): List<AppBlockStat> {
         return db.queryAppStats(range, nowMs).map { stat ->
