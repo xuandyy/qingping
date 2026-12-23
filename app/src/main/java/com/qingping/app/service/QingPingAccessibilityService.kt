@@ -16,6 +16,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
 import com.qingping.app.QingPingApp
 import com.qingping.app.engine.AccessibilityNodeMapper
+import com.qingping.app.engine.executeClick
 import com.qingping.app.engine.CooldownTracker
 import com.qingping.app.engine.MatchDecision
 import com.qingping.app.engine.MisTapJumpGuard
@@ -233,8 +234,10 @@ class QingPingAccessibilityService : AccessibilityService() {
                     type = decision.blockType
                     label = decision.ruleLabel
                     val node = snapshotResult.rawNodes.getOrNull(decision.nodeIndex)
-                    perform = { done -> performClickOrGesture(node, decision.bounds.centerX, decision.bounds.centerY,
-                        screenW, screenH, done) }
+                    perform = { done -> decision.executeClick(
+                        verifiedSemanticClick = { clickCurrentSemanticNode(pkg, node, activeMatcher) },
+                        legacyClick = { performClickOrGesture(node, decision.bounds.centerX, decision.bounds.centerY,
+                            screenW, screenH, done) }, onSemanticSuccess = done) }
                 }
                 is MatchDecision.TapNormalized -> {
                     type = decision.blockType
@@ -317,6 +320,30 @@ class QingPingAccessibilityService : AccessibilityService() {
         } else {
             val dm = resources.displayMetrics
             dm.widthPixels to dm.heightPixels
+        }
+    }
+
+    // Re-match the current window. A stale node may have been recycled into the VIP or ordinary UI.
+    private fun clickCurrentSemanticNode(pkg: String, original: AccessibilityNodeInfo?, matcher: SkipRuleMatcher): Boolean {
+        if (original == null || !mistapJumpGuard.isWithinSplashWindow(pkg, SystemClock.elapsedRealtime())) return false
+        val root = rootInActiveWindow ?: return false
+        if (root.packageName?.toString() != pkg || root.windowId != original.windowId ||
+            root.window?.type != AccessibilityWindowInfo.TYPE_APPLICATION) {
+            recycleSingleLegacyNode(root)
+            return false
+        }
+        val fresh = AccessibilityNodeMapper.capture(root)
+        try {
+            val (w, h) = getRealScreenSize()
+            val verified = matcher.findMatch(pkg, currentActivityName, fresh.nodes, w, h,
+                splashSkipEnabled = true, mistapGuardEnabled = false, withinSplashWindow = true) as? MatchDecision.ClickNode
+                ?: return false
+            if (!verified.semanticOnly) return false
+            val target = fresh.rawNodes.getOrNull(verified.nodeIndex) ?: return false
+            return target == original && target.isVisibleToUser && target.isEnabled && target.isClickable &&
+                target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        } finally {
+            fresh.recycleLegacyNodes()
         }
     }
 

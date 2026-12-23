@@ -7,7 +7,8 @@ sealed interface MatchDecision {
         val nodeIndex: Int,
         val bounds: UiRect,
         val blockType: BlockType,
-        val ruleLabel: String
+        val ruleLabel: String,
+        val semanticOnly: Boolean = false
     ) : MatchDecision
 
     data class TapNormalized(
@@ -172,7 +173,7 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
             vips.none { beside(b, it.bounds) } || vips.any { b.left < it.bounds.right &&
                 it.bounds.left < b.right && b.top < it.bounds.bottom && it.bounds.top < b.bottom })
             return MatchDecision.None
-        return MatchDecision.ClickNode(target.index, b, BlockType.SPLASH_SKIP, "有道词典 · 开屏跳过倒计时")
+        return MatchDecision.ClickNode(target.index, b, BlockType.SPLASH_SKIP, "有道词典 · 开屏跳过倒计时", semanticOnly = true)
     }
 
     private fun findJumpConfirmationCancel(nodes: List<UiNodeSnapshot>, adContext: Boolean): MatchDecision.ClickNode? {

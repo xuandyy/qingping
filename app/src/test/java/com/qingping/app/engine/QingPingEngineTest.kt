@@ -277,7 +277,7 @@ class QingPingEngineTest {
             val label = node(1, contentDescription = "跳过 3", bounds = UiRect(x+10, 110, x+155, 165),
                 clickable = false, parentIndex = 0)
             val vip = node(2, text = "VIP 去广告", bounds = UiRect(x+200, 100, x+415, 175))
-            assertEquals(MatchDecision.ClickNode(0, button.bounds, BlockType.SPLASH_SKIP, "有道词典 · 开屏跳过倒计时"),
+            assertEquals(MatchDecision.ClickNode(0, button.bounds, BlockType.SPLASH_SKIP, "有道词典 · 开屏跳过倒计时", semanticOnly = true),
                 youdao(listOf(button, label, vip)))
             val direct = label.copy(isClickable = true)
             assertEquals(1, (youdao(listOf(button, direct, vip)) as MatchDecision.ClickNode).nodeIndex)
@@ -305,6 +305,20 @@ class QingPingEngineTest {
                 node(2, bounds=UiRect(585, 95, 1005, 180))))) {
             assertEquals(MatchDecision.None, youdao(bad))
         }
+    }
+
+    @Test
+    fun rejectedOrInvalidatedSemanticClickNeverUsesOldCoordinatesOrCounts() {
+        val nodes = listOf(node(0, text = "跳过 3", bounds = UiRect(590, 100, 785, 175)),
+            node(1, text = "VIP去广告", bounds = UiRect(800, 100, 1000, 175)))
+        val d = youdao(nodes) as MatchDecision.ClickNode
+        var count = 0
+        assertFalse(d.executeClick({ false }, { error("unexpected fallback") }, { count++ }))
+        assertEquals(0, count)
+        assertTrue(d.executeClick({ true }, { error("unexpected fallback") }, { count++ }))
+        assertEquals(1, count)
+        assertTrue(d.copy(semanticOnly = false).executeClick({ error("legacy path") }, { true },
+            { error("legacy callback is owned by the legacy action") }))
     }
 
     @Test
