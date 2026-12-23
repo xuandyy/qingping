@@ -175,6 +175,9 @@ private fun QingPingRoot(viewModel: MainViewModel = viewModel()) {
                     state = state,
                     onToggleMaster = { showFeedback(viewModel.setMasterEnabled(it)) },
                     onToggleSplash = { showFeedback(viewModel.setSplashSkipEnabled(it)) },
+                    onSetOcrFallback = { enabled, consentAccepted ->
+                        showFeedback(viewModel.setOcrFallbackEnabled(enabled, consentAccepted))
+                    },
                     onToggleMistap = { showFeedback(viewModel.setMistapGuardEnabled(it)) },
                     onSelectMistapWindow = { showFeedback(viewModel.setMistapWindowSeconds(it)) },
                     onToggleToast = { showFeedback(viewModel.setToastFeedbackEnabled(it)) },

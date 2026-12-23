@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import com.qingping.app.data.InstalledAppResolver
 import com.qingping.app.model.AppBlockStat
 import com.qingping.app.model.BlockEvent
+import com.qingping.app.model.BlockType
 import com.qingping.app.model.StatsRange
 import com.qingping.app.ui.MainUiState
 import com.qingping.app.ui.components.AppIconBox
@@ -509,6 +510,12 @@ private fun AppStatDetailSheet(
                             .height(220.dp)
                     ) {
                         itemsIndexed(loaded, key = { _, e -> e.id }) { idx, event ->
+                            val (badgeBg, badgeFg) = when (event.blockType) {
+                                BlockType.SPLASH_SKIP -> colors.subtleBlock to colors.inkPrimary
+                                BlockType.OCR_SPLASH_SKIP -> colors.cobaltSoft to colors.cobalt
+                                BlockType.DIALOG_CANCEL, BlockType.MISTAP_PULLBACK ->
+                                    colors.pendingBg to colors.pendingText
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -517,12 +524,20 @@ private fun AppStatDetailSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = event.blockType.displayName,
-                                        color = colors.inkPrimary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(badgeBg)
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = event.blockType.displayName,
+                                            color = badgeFg,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
                                     Text(
                                         text = event.ruleLabel,
                                         color = colors.inkSecondary,

@@ -339,6 +339,59 @@ fun SettingsScreen(
                         )
                     }
                     HairlineDivider()
+                    val ocrStatusText = when {
+                        !state.keepAlive.ocrSupportedOnDevice -> "系统不支持"
+                        !state.config.ocrFallbackEnabled -> "未开启"
+                        state.keepAlive.accessibilityServiceAlive && !state.keepAlive.ocrScreenshotCapable -> "待重开无障碍"
+                        else -> "已开启"
+                    }
+                    val ocrStatusColor = when {
+                        !state.keepAlive.ocrSupportedOnDevice -> colors.inkTertiary
+                        !state.config.ocrFallbackEnabled -> colors.inkSecondary
+                        state.keepAlive.accessibilityServiceAlive && !state.keepAlive.ocrScreenshotCapable -> colors.pendingText
+                        else -> colors.cobalt
+                    }
+                    val ocrStatusDesc = when {
+                        !state.keepAlive.ocrSupportedOnDevice ->
+                            "需要 Android 11 及以上系统，当前仅使用无障碍识别"
+                        !state.config.ocrFallbackEnabled ->
+                            "默认关闭，可在「守护」页阅读说明后手动开启"
+                        state.keepAlive.accessibilityServiceAlive && !state.keepAlive.ocrScreenshotCapable ->
+                            "已开启，需在系统无障碍中重开「清屏」激活取帧能力"
+                        else ->
+                            "已开启，仅在开屏窗口且无障碍未命中时短暂本地识别"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "本地 OCR 兜底状态",
+                                color = colors.inkPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = ocrStatusDesc,
+                                color = colors.inkSecondary,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = ocrStatusText,
+                            color = ocrStatusColor,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    HairlineDivider()
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -352,7 +405,7 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            text = "清屏未申请网络权限且已关闭系统云端自动备份，所有识别与统计数据仅保存在本机。",
+                            text = "清屏未申请网络权限（无 INTERNET）且已关闭系统云端自动备份。即使开启本地 OCR 兜底，开屏识别画面也仅在内存中短暂存在并用完即释放，绝不保存或上传。",
                             color = colors.inkSecondary,
                             fontSize = 12.sp,
                             lineHeight = 17.sp

@@ -8,13 +8,13 @@ internal object SplashAdDisclosure {
     private val preload = """已(?:Wi[-‐‑–]?Fi|WLAN)预加载"""
     private val header = Regex("""(?:开屏|互动)?广告[|｜·]$preload""", RegexOption.IGNORE_CASE)
     private val preloaded = Regex(preload, RegexOption.IGNORE_CASE)
-    private val motion = """(?:摇一摇(?:手机)?|(?:转动|翻转)手机)(?:或点击(?:按钮)?)?"""
-    private const val jump = "跳转[至到]?"
-    private val place = """(?:详情页(?:或第三方应用)?|第三方应用(?:或详情页)?|[\p{L}0-9·]{1,24}(?:旗舰店|专营店|店铺))"""
+    private val motion = """(?:摇一摇(?:手机)?|(?:转动|翻转|扭动)手机|向上滑动)(?:或点击(?:按钮)?)?"""
+    private const val jump = """(?:跳转[至到]?|开启)"""
+    private val place = """(?:详情页?(?:(?:或|/)第三方应用)?|第三方应用(?:(?:或|/)详情页?)?|[\p{L}0-9·]{1,24}(?:旗舰店|专营店|店铺))"""
     private val gestureLink = Regex(motion + jump + place)
     private val gesture = Regex(motion)
     private val gestureWithJump = Regex(motion + jump)
-    private val destination = Regex(jump + place)
+    private val destination = Regex("(?:点击)?" + jump + place)
     private val placeOnly = Regex(place)
     private val skip = Regex("""(?:跳过(?:广告)?|Skip)""", RegexOption.IGNORE_CASE)
     private val digit = Regex("""[0-9](?:秒|s)?""", RegexOption.IGNORE_CASE)
@@ -38,8 +38,10 @@ internal object SplashAdDisclosure {
         return false
     }
 
-    // null = not this template; None = recognized but unsafe/ambiguous, so no legacy fallback.
-    fun match(nodes: List<UiNodeSnapshot>, w: Int, h: Int, canSkip: Boolean): MatchDecision? {
+    private fun hasProtectedAction(nodes: List<UiNodeSnapshot>): Boolean =
+        nodes.any { n -> n.isVisibleToUser && n.isEnabled && n.candidateLabels.any { it in protectedActions } }
+
+    private fun findDisclosedEdges(nodes: List<UiNodeSnapshot>, w: Int, h: Int): List<UiNodeSnapshot>? {
         if (w <= 0 || h <= 0) return null
         val screen = UiRect(0, 0, w, h)
         val edges = nodes.filter { n -> n.isVisibleToUser && n.bounds.inside(screen) &&
@@ -68,32 +70,64 @@ internal object SplashAdDisclosure {
                 }
                 tail != null && low.any { d -> followedBy(g.bounds,d.bounds) && labels(d).any(tail::matches) }
             } })
-        if (!hasHeader && !hasMotion) return null
-        if (!canSkip || nodes.any { n -> n.isVisibleToUser && n.isEnabled &&
-                n.candidateLabels.any { it in protectedActions } }) return MatchDecision.None
+        return if (hasHeader || hasMotion) edges else null
+    }
 
-        val anchors = edges.filter { n -> n.isEnabled && compact(n.bounds, w, h) &&
+    private fun findAnchors(edges: List<UiNodeSnapshot>, w: Int, h: Int): List<UiNodeSnapshot> =
+        edges.filter { n -> n.isEnabled && compact(n.bounds, w, h) &&
             labels(n).any { skip.matches(it) || countdown.matches(it) } }
+
+    private fun resolveUniqueSafeTarget(
+        nodes: List<UiNodeSnapshot>,
+        anchors: List<UiNodeSnapshot>,
+        w: Int,
+        h: Int
+    ): UiNodeSnapshot? {
         val targets = mutableSetOf<Int>()
         for (anchor in anchors) {
             var target = anchor
             repeat(3) {
-                if (!target.isClickable) target = nodes.getOrNull(target.parentIndex) ?: return MatchDecision.None
+                if (!target.isClickable) target = nodes.getOrNull(target.parentIndex) ?: return null
             }
             if (!target.isClickable || !target.isVisibleToUser || !target.isEnabled ||
-                !compact(target.bounds,w,h) || !anchor.bounds.inside(target.bounds)) return MatchDecision.None
+                !compact(target.bounds,w,h) || !anchor.bounds.inside(target.bounds)) return null
             val pieces = nodes.filter { it.isVisibleToUser && belongs(nodes, it.index, target.index) }
             if (pieces.any { !it.bounds.inside(target.bounds) || (it.index != target.index && it.isClickable) } ||
                 nodes.any { n -> n.isVisibleToUser && n.isEnabled && n.isClickable &&
-                    n.bounds.overlaps(target.bounds) && !belongs(nodes, target.index, n.index) }) return MatchDecision.None
+                    n.bounds.overlaps(target.bounds) && !belongs(nodes, target.index, n.index) }) return null
             val words = pieces.flatMap(::labels)
             if (words.any { !skip.matches(it) && !digit.matches(it) && !countdown.matches(it) } ||
                 !(words.any(countdown::matches) || words.any(skip::matches) && words.any(digit::matches)))
-                return MatchDecision.None
+                return null
             targets.add(target.index)
         }
-        val action = targets.singleOrNull()?.let(nodes::get) ?: return MatchDecision.None
+        return targets.singleOrNull()?.let(nodes::get)
+    }
+
+    // null = not this template; None = recognized but unsafe/ambiguous, so no legacy fallback.
+    fun match(nodes: List<UiNodeSnapshot>, w: Int, h: Int, canSkip: Boolean): MatchDecision? {
+        val edges = findDisclosedEdges(nodes, w, h) ?: return null
+        if (!canSkip || hasProtectedAction(nodes)) return MatchDecision.None
+        val anchors = findAnchors(edges, w, h)
+        val action = resolveUniqueSafeTarget(nodes, anchors, w, h) ?: return MatchDecision.None
         return MatchDecision.ClickNode(action.index, action.bounds, BlockType.SPLASH_SKIP,
             "开屏广告 · 独立倒计时按钮", semanticOnly = true)
+    }
+
+    /**
+     * Returns true only when Layer 2 OCR must be vetoed because either:
+     * 1) a protected action node is visible, or
+     * 2) a disclosed splash template has at least one accessibility skip/countdown anchor that
+     *    failed safety, overlap, or uniqueness checks.
+     *
+     * Returns false when disclosure text is present with zero Layer-1 skip anchors and no
+     * protected actions (e.g., hybrid self-drawn Canvas/SurfaceView skip button).
+     */
+    fun hasUnsafeTemplateConflict(nodes: List<UiNodeSnapshot>, screenWidth: Int, screenHeight: Int): Boolean {
+        if (hasProtectedAction(nodes)) return true
+        val edges = findDisclosedEdges(nodes, screenWidth, screenHeight) ?: return false
+        val anchors = findAnchors(edges, screenWidth, screenHeight)
+        if (anchors.isEmpty()) return false
+        return resolveUniqueSafeTarget(nodes, anchors, screenWidth, screenHeight) == null
     }
 }

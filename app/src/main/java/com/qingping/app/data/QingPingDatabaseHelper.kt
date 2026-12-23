@@ -63,8 +63,8 @@ class QingPingDatabaseHelper(context: Context, databaseName: String = DB_NAME) :
             SELECT
                 COUNT(*) AS total_cnt,
                 SUM(CASE WHEN timestamp_ms >= ? THEN 1 ELSE 0 END) AS today_cnt,
-                SUM(CASE WHEN block_type = ? THEN 1 ELSE 0 END) AS splash_cnt,
-                SUM(CASE WHEN block_type != ? THEN 1 ELSE 0 END) AS mistap_cnt
+                SUM(CASE WHEN block_type IN (?, ?) THEN 1 ELSE 0 END) AS splash_cnt,
+                SUM(CASE WHEN block_type NOT IN (?, ?) THEN 1 ELSE 0 END) AS mistap_cnt
             FROM $TABLE_EVENTS
         """.trimIndent()
 
@@ -73,7 +73,9 @@ class QingPingDatabaseHelper(context: Context, databaseName: String = DB_NAME) :
             arrayOf(
                 startOfToday.toString(),
                 BlockType.SPLASH_SKIP.dbValue,
-                BlockType.SPLASH_SKIP.dbValue
+                BlockType.OCR_SPLASH_SKIP.dbValue,
+                BlockType.SPLASH_SKIP.dbValue,
+                BlockType.OCR_SPLASH_SKIP.dbValue
             )
         ).use { cursor ->
             if (cursor.moveToFirst()) {
@@ -105,8 +107,8 @@ class QingPingDatabaseHelper(context: Context, databaseName: String = DB_NAME) :
         val sql = """
             SELECT
                 package_name,
-                SUM(CASE WHEN block_type = ? THEN 1 ELSE 0 END) AS splash_cnt,
-                SUM(CASE WHEN block_type != ? THEN 1 ELSE 0 END) AS mistap_cnt,
+                SUM(CASE WHEN block_type IN (?, ?) THEN 1 ELSE 0 END) AS splash_cnt,
+                SUM(CASE WHEN block_type NOT IN (?, ?) THEN 1 ELSE 0 END) AS mistap_cnt,
                 COUNT(*) AS total_cnt,
                 MAX(timestamp_ms) AS last_ts
             FROM $TABLE_EVENTS
@@ -120,7 +122,9 @@ class QingPingDatabaseHelper(context: Context, databaseName: String = DB_NAME) :
             sql,
             arrayOf(
                 BlockType.SPLASH_SKIP.dbValue,
+                BlockType.OCR_SPLASH_SKIP.dbValue,
                 BlockType.SPLASH_SKIP.dbValue,
+                BlockType.OCR_SPLASH_SKIP.dbValue,
                 sinceMs.toString()
             )
         ).use { cursor ->

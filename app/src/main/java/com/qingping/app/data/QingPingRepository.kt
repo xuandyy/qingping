@@ -43,6 +43,15 @@ class QingPingRepository(context: Context, private val db: QingPingDatabaseHelpe
         return prefs.update(transform)
     }
 
+    fun setOcrFallbackEnabled(enabled: Boolean, consentAccepted: Boolean): AppConfig {
+        return prefs.update { current ->
+            current.copy(
+                ocrConsentAccepted = consentAccepted,
+                ocrFallbackEnabled = consentAccepted && enabled
+            )
+        }
+    }
+
     fun toggleWhitelist(packageName: String): Boolean {
         var added = false
         prefs.update { current ->

@@ -48,7 +48,8 @@ data class UiNodeSnapshot(
 
 data class SnapshotResult(
     val nodes: List<UiNodeSnapshot>,
-    val rawNodes: List<AccessibilityNodeInfo>
+    val rawNodes: List<AccessibilityNodeInfo>,
+    val hasPasswordOrEditable: Boolean = false
 ) {
     fun recycleLegacyNodes() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -71,11 +72,13 @@ object AccessibilityNodeMapper {
         val snapshots = ArrayList<UiNodeSnapshot>(64)
         val rawNodes = ArrayList<AccessibilityNodeInfo>(64)
         val rect = Rect()
+        var hasPasswordOrEditable = false
 
         fun traverse(node: AccessibilityNodeInfo, parentIndex: Int, depth: Int) {
             if (depth > MAX_DEPTH || snapshots.size >= MAX_NODES) return
             val currentIndex = snapshots.size
             if (node.isPassword || node.isEditable) {
+                hasPasswordOrEditable = true
                 // Never inspect typed text, passwords or their descendants.
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     @Suppress("DEPRECATION") node.recycle()
@@ -108,6 +111,6 @@ object AccessibilityNodeMapper {
         }
 
         traverse(root, parentIndex = -1, depth = 0)
-        return SnapshotResult(snapshots, rawNodes)
+        return SnapshotResult(snapshots, rawNodes, hasPasswordOrEditable = hasPasswordOrEditable)
     }
 }

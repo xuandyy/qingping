@@ -39,11 +39,81 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
     }
 
     fun hasLaunchAdEvidence(nodes: List<UiNodeSnapshot>): Boolean {
-        val marked = hasLabel(nodes, "广告") || hasLabel(nodes, "开屏广告")
-        if (!marked) return false
-        return hasLabel(nodes, "点击跳转第三方应用") || nodes.any { n ->
-            n.isVisibleToUser && n.isEnabled && n.candidateLabels.any { countdownSkipRegex.matches(it) }
+        val visibleLabels = nodes.asSequence()
+            .filter { it.isVisibleToUser }
+            .flatMap { it.candidateLabels.asSequence() }
+            .map { it.replace(WHITESPACE_REGEX, "") }
+            .filter { it.isNotEmpty() && !isAntiAdLabel(it) }
+            .toList()
+        if (visibleLabels.isEmpty()) return false
+
+        val hasClassicBadge = visibleLabels.any { it == "广告" || it == "开屏广告" || it == "美数广告" }
+        val hasRecommendationWithStrongCue = visibleLabels.any { it == "推荐广告" } &&
+            visibleLabels.any { label ->
+                LAUNCH_AD_STRONG_CUES.any { cue -> label.contains(cue, ignoreCase = true) }
+            }
+        if (!hasClassicBadge && !hasRecommendationWithStrongCue) return false
+
+        return hasRecommendationWithStrongCue ||
+            visibleLabels.any { label ->
+                LAUNCH_AD_ACTION_CUES.any { cue -> label.contains(cue, ignoreCase = true) }
+            } ||
+            nodes.any { n ->
+                n.isVisibleToUser && n.isEnabled && n.candidateLabels.any { countdownSkipRegex.matches(it) }
+            }
+    }
+
+    private fun isAntiAdLabel(compactLabel: String): Boolean {
+        return ANTI_AD_LABELS.any { phrase -> compactLabel.contains(phrase, ignoreCase = true) }
+    }
+
+    /**
+     * Checks whether the current accessibility tree exposes any protected/sensitive UI signal
+     * (permissions, payment, password/login auth, system picker, or destructive confirmations)
+     * so Layer 2 OCR fallback never captures or clicks on sensitive pages.
+     */
+    fun hasProtectedAccessibilitySignal(nodes: List<UiNodeSnapshot>): Boolean {
+        if (nodes.isEmpty()) return false
+        for (node in nodes) {
+            if (!node.isVisibleToUser) continue
+            val viewId = node.viewId
+            if (viewId != null && PROTECTED_VIEW_ID_HINTS.any { hint -> viewId.contains(hint, ignoreCase = true) }) {
+                return true
+            }
+            for (rawLabel in node.candidateLabels) {
+                val compact = rawLabel.replace(WHITESPACE_REGEX, "")
+                if (compact.isEmpty()) continue
+                if (compact in PROTECTED_EXACT_LABELS) return true
+                if (PROTECTED_SUBSTRING_PHRASES.any { phrase -> compact.contains(phrase, ignoreCase = true) }) {
+                    return true
+                }
+            }
         }
+        return false
+    }
+
+    /**
+     * Returns true when Layer 1 explicitly recognized a known high-risk splash template
+     * (Youdao VIP-neighbour layout or an unsafe/ambiguous SplashAdDisclosure conflict),
+     * preventing Layer 2 OCR from overriding Layer 1's safety veto.
+     *
+     * Allows Layer 2 OCR on hybrid self-drawn ads where disclosure text is visible in
+     * Accessibility with zero Layer-1 skip anchors and no protected actions.
+     */
+    fun isSplashTemplateSafetyVetoed(
+        packageName: String,
+        nodes: List<UiNodeSnapshot>,
+        screenWidth: Int,
+        screenHeight: Int
+    ): Boolean {
+        if (nodes.isEmpty()) return false
+        if (packageName == "com.youdao.dict" && nodes.any { n ->
+                n.isVisibleToUser && n.candidateLabels.any { youdaoVip.containsMatchIn(it) }
+            }
+        ) {
+            return true
+        }
+        return SplashAdDisclosure.hasUnsafeTemplateConflict(nodes, screenWidth, screenHeight)
     }
 
     fun findMatch(
@@ -274,5 +344,126 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
             steps++
         }
         return startIndex
+    }
+
+    companion object {
+        private val WHITESPACE_REGEX = Regex("""\s+""")
+
+        // Aligned with SplashAdDisclosure.protectedActions plus permission/payment/auth/picker cues.
+        private val PROTECTED_EXACT_LABELS = setOf(
+            "允许",
+            "不允许",
+            "仅在使用中允许",
+            "始终允许",
+            "仅允许这一次",
+            "始终禁止",
+            "确认支付",
+            "立即支付",
+            "授权登录",
+            "选择图片",
+            "选择照片",
+            "选择文件",
+            "上传文件"
+        )
+
+        private val PROTECTED_SUBSTRING_PHRASES = listOf(
+            // Payment & financial
+            "确认支付",
+            "立即支付",
+            "支付密码",
+            "指纹支付",
+            "刷脸支付",
+            "免密支付",
+            "立即付款",
+            "确认付款",
+            "付款码",
+            "收款码",
+            "微信支付",
+            "支付宝支付",
+            "云闪付",
+            "银行卡",
+            "输入密码",
+            // Login / auth / verification
+            "授权登录",
+            "一键登录",
+            "验证码登录",
+            "短信验证码",
+            "获取验证码",
+            "输入验证码",
+            "登录密码",
+            "设置密码",
+            "修改密码",
+            "忘记密码",
+            "实名认证",
+            "身份验证",
+            "人脸识别",
+            "安全验证",
+            "账号登录",
+            "手机号登录",
+            // System permissions
+            "仅在使用中允许",
+            "始终允许",
+            "仅允许这一次",
+            "允许访问",
+            "禁止后不再询问",
+            "权限申请",
+            "授权访问",
+            // Photo / file picker
+            "选择图片",
+            "选择照片",
+            "选择文件",
+            "上传文件",
+            "所有照片",
+            "相机胶卷",
+            "发送原图",
+            // Destructive confirmations
+            "确认卸载",
+            "是否卸载",
+            "卸载应用",
+            "确认删除",
+            "永久删除",
+            "是否删除",
+            "清空数据",
+            "恢复出厂",
+            "注销账号",
+            "解除绑定",
+            "确认退出",
+            "危险操作"
+        )
+
+        private val PROTECTED_VIEW_ID_HINTS = listOf(
+            "permission_allow",
+            "permission_deny",
+            "password"
+        )
+
+        private val ANTI_AD_LABELS = listOf(
+            "一键免广告",
+            "免广告",
+            "去广告",
+            "无广告",
+            "广告设置",
+            "广告屏蔽",
+            "广告管理",
+            "关闭个性化广告",
+            "个性化广告",
+            "广告拦截",
+            "屏蔽广告"
+        )
+
+        private val LAUNCH_AD_STRONG_CUES = listOf(
+            "互动跳转",
+            "扭动手机",
+            "点击跳转至详情"
+        )
+
+        private val LAUNCH_AD_ACTION_CUES = listOf(
+            "点击跳转第三方应用",
+            "第三方应用",
+            "互动跳转",
+            "扭动手机",
+            "点击跳转至详情",
+            "跳转详情页"
+        )
     }
 }

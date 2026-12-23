@@ -3,10 +3,12 @@ package com.qingping.app.service
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
+import android.content.Intent
 import android.graphics.Path
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.WindowManager
@@ -16,13 +18,16 @@ import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
 import com.qingping.app.QingPingApp
 import com.qingping.app.engine.AccessibilityNodeMapper
-import com.qingping.app.engine.executeClick
 import com.qingping.app.engine.CooldownTracker
 import com.qingping.app.engine.MatchDecision
 import com.qingping.app.engine.MisTapJumpGuard
 import com.qingping.app.engine.PullbackDecision
 import com.qingping.app.engine.SkipRuleMatcher
+import com.qingping.app.engine.executeClick
+import com.qingping.app.engine.ocr.OcrMatchDecision
+import com.qingping.app.model.AppConfig
 import com.qingping.app.model.BlockType
+import com.qingping.app.ocr.AccessibilityScreenCapture
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +35,7 @@ import kotlinx.coroutines.flow.asStateFlow
 class QingPingAccessibilityService : AccessibilityService() {
 
     private var matcher: SkipRuleMatcher? = null
+    private var ocrCoordinator: OcrFallbackCoordinator? = null
     private val cooldownTracker = CooldownTracker(defaultCooldownMs = 1_500L)
     private val mistapJumpGuard = MisTapJumpGuard(pullbackCooldownMs = 5_000L, splashWindowMs = 7_000L)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -60,6 +66,12 @@ class QingPingAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         val repo = QingPingApp.from(this).repository
         matcher = SkipRuleMatcher(repo.ruleConfig)
+        ocrCoordinator?.close()
+        ocrCoordinator = OcrFallbackCoordinator(
+            currentPackageProvider = { lastTrackedPackage },
+            mainHandler = mainHandler
+        )
+        isScreenshotCapable = AccessibilityScreenCapture.isServiceScreenshotCapable(this)
         refreshDynamicPackages(force = true)
         _isRunning.value = true
         GuardianForegroundService.sync(this, allowStartNew = true)
@@ -73,8 +85,12 @@ class QingPingAccessibilityService : AccessibilityService() {
         val config = repo.config.value
         if (!config.masterEnabled || (!config.splashSkipEnabled && !config.mistapGuardEnabled)) {
             mistapJumpGuard.reset()
+            ocrCoordinator?.onDisabled()
             mainHandler.removeCallbacks(trailingScanRunnable)
             return
+        }
+        if (!isOcrFallbackActive(config)) {
+            ocrCoordinator?.onDisabled()
         }
 
         val elapsedNow = SystemClock.elapsedRealtime()
@@ -85,6 +101,7 @@ class QingPingAccessibilityService : AccessibilityService() {
             eventPkg == "com.android.systemui"
         ) {
             mistapJumpGuard.onSystemUiInterrupt()
+            ocrCoordinator?.onSessionInvalidated("system_ui")
             return
         }
 
@@ -119,7 +136,8 @@ class QingPingAccessibilityService : AccessibilityService() {
         }
 
         // 切到新包时取消上个包的延迟扫描
-        if (activePkg != lastTrackedPackage) {
+        val packageChanged = activePkg != lastTrackedPackage
+        if (packageChanged) {
             mainHandler.removeCallbacks(trailingScanRunnable)
             lastTrackedPackage = activePkg
         }
@@ -127,6 +145,7 @@ class QingPingAccessibilityService : AccessibilityService() {
         if (isSystemSelection(activePkg)) {
             // Opening and returning from a system picker is one user action, not two ad launches.
             mistapJumpGuard.onSystemUiInterrupt()
+            ocrCoordinator?.onSessionInvalidated("system_ui")
             recycleSingleLegacyNode(root)
             return
         }
@@ -141,6 +160,7 @@ class QingPingAccessibilityService : AccessibilityService() {
             imePackages = imePackages
         )
         if (pullback is PullbackDecision.PullBack) {
+            ocrCoordinator?.onSessionInvalidated("mistap_pullback")
             recycleSingleLegacyNode(root)
             val ok = performGlobalAction(GLOBAL_ACTION_BACK)
             if (ok) {
@@ -160,8 +180,17 @@ class QingPingAccessibilityService : AccessibilityService() {
         }
 
         if (shouldSkipScanningPackage(activePkg, config.whitelistPackages)) {
+            ocrCoordinator?.onSessionInvalidated("ignored_pkg")
             recycleSingleLegacyNode(root)
             return
+        }
+
+        if (packageChanged && isOcrFallbackActive(config)) {
+            if (mistapJumpGuard.isWithinSplashWindow(activePkg, elapsedNow)) {
+                ocrCoordinator?.onPackageEntered(activePkg, elapsedNow)
+            } else {
+                ocrCoordinator?.onSessionInvalidated("pkg_changed_outside_window")
+            }
         }
 
         // 仅对连续的内容刷新事件节流；窗口首次切换绝不压制后续广告 SDK 渲染出来的“跳过”按钮
@@ -182,7 +211,13 @@ class QingPingAccessibilityService : AccessibilityService() {
         val activeMatcher = matcher ?: return
         val repo = QingPingApp.from(this).repository
         val config = repo.config.value
-        if (!config.masterEnabled || (!config.splashSkipEnabled && !config.mistapGuardEnabled)) return
+        if (!config.masterEnabled || (!config.splashSkipEnabled && !config.mistapGuardEnabled)) {
+            ocrCoordinator?.onDisabled()
+            return
+        }
+        if (!isOcrFallbackActive(config)) {
+            ocrCoordinator?.onDisabled()
+        }
         val root = rootInActiveWindow ?: return
         val activePkg = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: expectedPkg
         if (activePkg != expectedPkg || isSystemSelection(activePkg) || shouldSkipScanningPackage(activePkg, config.whitelistPackages)) {
@@ -199,6 +234,11 @@ class QingPingAccessibilityService : AccessibilityService() {
         elapsedNow: Long,
         activeMatcher: SkipRuleMatcher
     ) {
+        if (!isScreenInteractive()) {
+            ocrCoordinator?.onSessionInvalidated("screen_off")
+            recycleSingleLegacyNode(root)
+            return
+        }
         val repo = QingPingApp.from(this).repository
         val config = repo.config.value
         val withinSplash = mistapJumpGuard.isWithinSplashWindow(pkg, elapsedNow)
@@ -211,8 +251,10 @@ class QingPingAccessibilityService : AccessibilityService() {
         val snapshotResult = AccessibilityNodeMapper.capture(root)
         try {
             val (screenW, screenH) = getRealScreenSize()
+            val hasA11yAdEvidence = activeMatcher.hasLaunchAdEvidence(snapshotResult.nodes)
+            val isAdAct = activeMatcher.isAdActivity(currentActivityName)
             if (config.mistapGuardEnabled && withinSplash)
-                mistapJumpGuard.observeAd(pkg, elapsedNow, activeMatcher.hasLaunchAdEvidence(snapshotResult.nodes) || activeMatcher.isAdActivity(currentActivityName))
+                mistapJumpGuard.observeAd(pkg, elapsedNow, hasA11yAdEvidence || isAdAct)
             val decision = activeMatcher.findMatch(
                 packageName = pkg,
                 activityName = currentActivityName,
@@ -225,7 +267,37 @@ class QingPingAccessibilityService : AccessibilityService() {
                 withinMistapDialogWindow = withinDialog
             )
 
-            if (decision == MatchDecision.None) return
+            if (decision == MatchDecision.None) {
+                val hasProtectedAccessibilityNode = snapshotResult.hasPasswordOrEditable ||
+                    activeMatcher.hasProtectedAccessibilitySignal(snapshotResult.nodes)
+                if (hasProtectedAccessibilityNode ||
+                    activeMatcher.isSplashTemplateSafetyVetoed(pkg, snapshotResult.nodes, screenW, screenH)
+                ) {
+                    ocrCoordinator?.onLayer1SafetyVeto()
+                } else if (isOcrFallbackActive(config) &&
+                    AccessibilityScreenCapture.isDeviceSupported() &&
+                    isScreenshotCapable &&
+                    withinSplash &&
+                    cooldownTracker.canTrigger("$pkg:${BlockType.SPLASH_SKIP.dbValue}", elapsedNow, 2_000L)
+                ) {
+                    ocrCoordinator?.maybeScheduleFallback(
+                        service = this,
+                        packageName = pkg,
+                        activityName = currentActivityName,
+                        elapsedNow = elapsedNow,
+                        hasAccessibilityAdEvidence = hasA11yAdEvidence,
+                        isAdActivity = isAdAct,
+                        hasProtectedAccessibilityNode = false,
+                        screenWidth = screenW,
+                        screenHeight = screenH,
+                        onScreenshotCapableChanged = { capable -> isScreenshotCapable = capable },
+                        onTapDecision = { sessionId, targetPkg, ocrDecision ->
+                            handleOcrTapDecision(sessionId, targetPkg, ocrDecision)
+                        }
+                    )
+                }
+                return
+            }
             val type: BlockType
             val label: String
             val perform: ((() -> Unit)) -> Boolean
@@ -257,7 +329,12 @@ class QingPingAccessibilityService : AccessibilityService() {
                     }
                     val tip = if (type == BlockType.DIALOG_CANCEL) "已执行取消跳转" else "已执行跳过操作"
                     showSubtleToast(tip, config.toastFeedbackEnabled)
-                }) cooldownTracker.record(key, elapsedNow)
+                }) {
+                cooldownTracker.record(key, elapsedNow)
+                if (type == BlockType.SPLASH_SKIP || type == BlockType.DIALOG_CANCEL) {
+                    ocrCoordinator?.onLayer1Handled()
+                }
+            }
         } finally {
             snapshotResult.recycleLegacyNodes()
         }
@@ -265,11 +342,24 @@ class QingPingAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         mainHandler.removeCallbacks(trailingScanRunnable)
+        ocrCoordinator?.onSessionInvalidated("service_interrupt")
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        isScreenshotCapable = false
+        _isRunning.value = false
+        mainHandler.removeCallbacks(trailingScanRunnable)
+        ocrCoordinator?.close()
+        ocrCoordinator = null
+        return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        isScreenshotCapable = false
         _isRunning.value = false
         mainHandler.removeCallbacks(trailingScanRunnable)
+        ocrCoordinator?.close()
+        ocrCoordinator = null
         mistapJumpGuard.reset()
         cooldownTracker.clear()
         // 不再在无障碍关闭后从后台新起前台服务，仅在运行中时原地刷新提示
@@ -368,14 +458,149 @@ class QingPingAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun dispatchTapGesture(x: Int, y: Int, done: () -> Unit): Boolean {
+    private fun handleOcrTapDecision(
+        sessionId: Long,
+        targetPackage: String,
+        decision: OcrMatchDecision.TapTarget
+    ) {
+        val coordinator = ocrCoordinator ?: return
+        val activeMatcher = matcher ?: run {
+            coordinator.markTapResult(sessionId, false)
+            return
+        }
+        val repo = QingPingApp.from(this).repository
+        val config = repo.config.value
+
+        // 1. Re-validate feature flags & consent
+        if (!isOcrFallbackActive(config)) {
+            coordinator.onDisabled()
+            return
+        }
+        if (shouldSkipScanningPackage(targetPackage, config.whitelistPackages) || isSystemSelection(targetPackage)) {
+            coordinator.onSessionInvalidated("ignored_pkg")
+            return
+        }
+
+        // 2. Screen must still be interactive
+        if (!isScreenInteractive()) {
+            coordinator.onSessionInvalidated("screen_off")
+            return
+        }
+
+        // 3. Re-validate session & foreground package
+        val now = SystemClock.elapsedRealtime()
+        if (!coordinator.isSessionStillValid(sessionId, lastTrackedPackage, now)) {
+            coordinator.markTapResult(sessionId, false)
+            return
+        }
+
+        // 4. Re-inspect fresh active window to guard against race with permission/payment/login dialogs
+        val root = rootInActiveWindow
+        if (root == null) {
+            coordinator.markTapResult(sessionId, false)
+            return
+        }
+        if (root.window?.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
+            root.packageName?.toString() != targetPackage
+        ) {
+            recycleSingleLegacyNode(root)
+            coordinator.markTapResult(sessionId, false)
+            return
+        }
+        if (root.isPassword || root.isEditable) {
+            recycleSingleLegacyNode(root)
+            coordinator.onLayer1SafetyVeto()
+            return
+        }
+
+        val (screenW, screenH) = getRealScreenSize()
+        val fresh = AccessibilityNodeMapper.capture(root)
+        val blockedByFreshTree = try {
+            fresh.hasPasswordOrEditable ||
+                activeMatcher.hasProtectedAccessibilitySignal(fresh.nodes) ||
+                activeMatcher.isSplashTemplateSafetyVetoed(targetPackage, fresh.nodes, screenW, screenH)
+        } finally {
+            fresh.recycleLegacyNodes()
+        }
+        if (blockedByFreshTree) {
+            coordinator.onLayer1SafetyVeto()
+            return
+        }
+
+        // 5. Enforce shared splash cooldown & screen bounds
+        val splashCooldownKey = "$targetPackage:${BlockType.SPLASH_SKIP.dbValue}"
+        if (!cooldownTracker.canTrigger(splashCooldownKey, now, 2_000L)) {
+            coordinator.markTapResult(sessionId, false)
+            return
+        }
+        if (decision.tapX !in 1 until screenW || decision.tapY !in 1 until screenH) {
+            coordinator.markTapResult(sessionId, false)
+            return
+        }
+
+        // 6. Dispatch tap gesture and record stats only upon gesture completion
+        val submitted = dispatchTapGesture(
+            x = decision.tapX,
+            y = decision.tapY,
+            done = {
+                repo.recordBlockAsync(
+                    packageName = targetPackage,
+                    blockType = BlockType.OCR_SPLASH_SKIP,
+                    ruleLabel = decision.ruleLabel,
+                    timestampMs = System.currentTimeMillis()
+                ) {
+                    GuardianForegroundService.sync(this, allowStartNew = false)
+                }
+                showSubtleToast("已执行本地OCR跳过", config.toastFeedbackEnabled)
+                coordinator.markTapResult(sessionId, true)
+            },
+            onCancel = {
+                coordinator.markTapResult(sessionId, false)
+            }
+        )
+        if (submitted) {
+            cooldownTracker.record(splashCooldownKey, now)
+        } else {
+            coordinator.markTapResult(sessionId, false)
+        }
+    }
+
+    private fun isOcrFallbackActive(config: AppConfig): Boolean {
+        return config.masterEnabled &&
+            config.splashSkipEnabled &&
+            config.ocrFallbackEnabled &&
+            config.ocrConsentAccepted
+    }
+
+    private fun isScreenInteractive(): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return pm.isInteractive
+    }
+
+    private fun dispatchTapGesture(
+        x: Int,
+        y: Int,
+        done: () -> Unit,
+        onCancel: (() -> Unit)? = null
+    ): Boolean {
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 45L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         val result = com.qingping.app.engine.ActionCompletion(done)
+        var settled = false
         return dispatchGesture(gesture, object : GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription?) = result.finish(true)
-            override fun onCancelled(gestureDescription: GestureDescription?) = result.finish(false)
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                if (settled) return
+                settled = true
+                result.finish(true)
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                if (settled) return
+                settled = true
+                result.finish(false)
+                onCancel?.invoke()
+            }
         }, mainHandler)
     }
 
@@ -399,5 +624,14 @@ class QingPingAccessibilityService : AccessibilityService() {
     companion object {
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+        private val _isScreenshotCapable = MutableStateFlow(false)
+        val screenshotCapableFlow: StateFlow<Boolean> = _isScreenshotCapable.asStateFlow()
+
+        var isScreenshotCapable: Boolean
+            get() = _isScreenshotCapable.value
+            internal set(value) {
+                _isScreenshotCapable.value = value
+            }
     }
 }

@@ -13,6 +13,7 @@ import com.qingping.app.model.InstalledAppInfo
 import com.qingping.app.model.KeepAliveStatus
 import com.qingping.app.model.StatsRange
 import com.qingping.app.model.StatsSummary
+import com.qingping.app.ocr.AccessibilityScreenCapture
 import com.qingping.app.service.GuardianForegroundService
 import com.qingping.app.service.KeepAliveInspector
 import com.qingping.app.service.QingPingAccessibilityService
@@ -60,7 +61,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(
         MainUiState(
             config = repo.config.value,
-            keepAlive = KeepAliveInspector.inspect(appContext, repo.config.value),
+            keepAlive = inspectKeepAlive(repo.config.value),
             splashRuleCount = repo.ruleConfig.splashRuleCount
         )
     )
@@ -78,14 +79,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 Pair(config, range)
             }
 
-            val serviceStatus = combine(GuardianForegroundService.isRunning, GuardianForegroundService.recoveryChange) { running, change ->
-                running to change
+            val serviceStatus = combine(
+                GuardianForegroundService.isRunning,
+                GuardianForegroundService.recoveryChange,
+                QingPingAccessibilityService.screenshotCapableFlow
+            ) { running, change, screenshotCapable ->
+                Triple(running, change, screenshotCapable)
             }
             combine(coreFlow, _installed, repo.writeIssue, serviceStatus) { core, installed, issue, _ ->
                 Triple(core, installed, issue)
             }.collect { (core, installed, writeIssue) ->
                 val (config, range) = core
-                val keepAlive = KeepAliveInspector.inspect(appContext, config)
+                val keepAlive = inspectKeepAlive(config)
                 val read = try { withContext(Dispatchers.IO) {
                     val now = System.currentTimeMillis()
                     Triple(
@@ -129,6 +134,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshStatus()
     }
 
+    private fun inspectKeepAlive(config: AppConfig): KeepAliveStatus {
+        return KeepAliveInspector.inspect(appContext, config).copy(
+            ocrSupportedOnDevice = AccessibilityScreenCapture.isDeviceSupported(),
+            ocrScreenshotCapable = QingPingAccessibilityService.isScreenshotCapable
+        )
+    }
+
     fun refreshStatus() {
         val allowStart = KeepAliveInspector.isAccessibilityServiceEnabled(appContext)
         GuardianForegroundService.sync(appContext, allowStartNew = allowStart)
@@ -158,6 +170,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSplashSkipEnabled(enabled: Boolean): String {
         repo.updateConfig { it.copy(splashSkipEnabled = enabled) }
         return if (enabled) "已开启开屏广告自动跳过" else "已关闭开屏广告自动跳过"
+    }
+
+    fun setOcrFallbackEnabled(enabled: Boolean, consentAccepted: Boolean): String {
+        val updated = repo.setOcrFallbackEnabled(enabled = enabled, consentAccepted = consentAccepted)
+        refreshStatus()
+        return when {
+            updated.ocrFallbackEnabled &&
+                AccessibilityScreenCapture.isDeviceSupported() &&
+                QingPingAccessibilityService.isRunning.value &&
+                !QingPingAccessibilityService.isScreenshotCapable ->
+                "已开启本地 OCR 兜底，需在系统无障碍中重开「清屏」生效"
+            updated.ocrFallbackEnabled ->
+                "已开启自绘广告本地识别（OCR 兜底）"
+            else ->
+                "已关闭自绘广告本地识别（OCR 兜底）"
+        }
     }
 
     fun setMistapGuardEnabled(enabled: Boolean): String {

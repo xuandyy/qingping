@@ -17,11 +17,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +52,7 @@ fun GuardScreen(
     state: MainUiState,
     onToggleMaster: (Boolean) -> Unit,
     onToggleSplash: (Boolean) -> Unit,
+    onSetOcrFallback: (Boolean, Boolean) -> Unit,
     onToggleMistap: (Boolean) -> Unit,
     onSelectMistapWindow: (Int) -> Unit,
     onToggleToast: (Boolean) -> Unit,
@@ -55,6 +63,7 @@ fun GuardScreen(
     val colors = LocalQingPingColors.current
     val haptic = LocalHapticFeedback.current
     val numberFormat = remember { NumberFormat.getIntegerInstance(Locale.US) }
+    var showOcrConsentDialog by remember { mutableStateOf(false) }
 
     val isGuarding = state.keepAlive.accessibilityReady && state.config.masterEnabled
     val statusText = when {
@@ -222,6 +231,77 @@ fun GuardScreen(
                         onCheckedChange = onToggleSplash
                     )
                     HairlineDivider()
+                    val status = state.keepAlive
+                    val config = state.config
+                    val ocrSwitchEnabled = config.masterEnabled &&
+                        config.splashSkipEnabled &&
+                        status.ocrSupportedOnDevice
+                    val ocrSubtitle = when {
+                        !status.ocrSupportedOnDevice ->
+                            "需要 Android 11 及以上系统；当前设备继续使用无障碍识别"
+                        config.ocrFallbackEnabled ->
+                            "无障碍未命中时，仅在开屏窗口内本地短暂识别「跳过」与广告证据，画面用完即释放"
+                        else ->
+                            "默认关闭。开启后仅在无障碍未命中且处于开屏窗口内时本地分析，不保存不上传"
+                    }
+                    SettingSwitchRow(
+                        title = "自绘广告本地识别（OCR 兜底）",
+                        subtitle = ocrSubtitle,
+                        checked = config.ocrFallbackEnabled && status.ocrSupportedOnDevice,
+                        enabled = ocrSwitchEnabled,
+                        onCheckedChange = { targetEnabled ->
+                            if (targetEnabled) {
+                                if (!config.ocrConsentAccepted) {
+                                    showOcrConsentDialog = true
+                                } else {
+                                    onSetOcrFallback(true, true)
+                                }
+                            } else {
+                                onSetOcrFallback(false, config.ocrConsentAccepted)
+                            }
+                        }
+                    )
+                    if (config.ocrFallbackEnabled &&
+                        status.ocrSupportedOnDevice &&
+                        status.accessibilityServiceAlive &&
+                        !status.ocrScreenshotCapable
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.pendingBg)
+                                .border(
+                                    1.dp,
+                                    colors.pendingText.copy(alpha = 0.25f),
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = "无障碍截屏能力尚未激活（常见于覆盖升级后），当前已自动回退为无障碍识别。请在系统无障碍中关闭再重新开启「清屏」即可生效。",
+                                color = colors.pendingText,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "去无障碍设置",
+                                color = colors.cobalt,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenAccessibility()
+                                    }
+                                    .padding(vertical = 4.dp, horizontal = 2.dp)
+                            )
+                        }
+                    }
+                    HairlineDivider()
                     SettingSwitchRow(
                         title = "误触跳转拦截与拉回",
                         subtitle = "拦截开屏期跳转弹窗与意外跳走（自动放行支付宝/微信支付）",
@@ -337,6 +417,90 @@ fun GuardScreen(
                 }
             }
         }
+    }
+
+    if (showOcrConsentDialog) {
+        AlertDialog(
+            onDismissRequest = { showOcrConsentDialog = false },
+            containerColor = colors.surface,
+            titleContentColor = colors.inkPrimary,
+            textContentColor = colors.inkSecondary,
+            title = {
+                Text(
+                    text = "开启自绘广告本地识别？",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OcrConsentPoint(
+                        title = "1. 何时触发",
+                        body = "仅在第一层无障碍控件未识别到跳过按钮时，于进入应用后的 7 秒开屏保护窗口内短暂采样（最多 3 帧），绝不持续截屏。"
+                    )
+                    OcrConsentPoint(
+                        title = "2. 如何防误触",
+                        body = "同时结合「跳过」/倒计时文字、按钮轮廓与广告标识等多重证据，证据不足时宁可漏拦也不会点击。"
+                    )
+                    OcrConsentPoint(
+                        title = "3. 隐私承诺",
+                        body = "完全在手机本地离线识别，画面仅在内存中短暂存在并立即释放，不保存、不上传、零联网权限。"
+                    )
+                    OcrConsentPoint(
+                        title = "4. 权限说明",
+                        body = "依赖系统无障碍按需取帧能力（如系覆盖升级安装，可能需在系统无障碍中重开一次「清屏」生效）。"
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        showOcrConsentDialog = false
+                        onSetOcrFallback(true, true)
+                    }
+                ) {
+                    Text(
+                        text = "同意并开启",
+                        color = colors.cobalt,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOcrConsentDialog = false }) {
+                    Text(
+                        text = "暂不开启",
+                        color = colors.inkSecondary
+                    )
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun OcrConsentPoint(
+    title: String,
+    body: String
+) {
+    val colors = LocalQingPingColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = title,
+            color = colors.inkPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            text = body,
+            color = colors.inkSecondary,
+            fontSize = 13.sp,
+            lineHeight = 18.sp
+        )
     }
 }
 

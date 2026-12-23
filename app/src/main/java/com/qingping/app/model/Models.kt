@@ -2,8 +2,12 @@ package com.qingping.app.model
 
 enum class BlockType(val dbValue: String, val displayName: String) {
     SPLASH_SKIP("SPLASH_SKIP", "开屏跳过"),
+    OCR_SPLASH_SKIP("OCR_SPLASH_SKIP", "本地OCR跳过"),
     DIALOG_CANCEL("DIALOG_CANCEL", "弹窗拦截"),
     MISTAP_PULLBACK("MISTAP_PULLBACK", "误触拉回");
+
+    val isSplashCategory: Boolean
+        get() = this == SPLASH_SKIP || this == OCR_SPLASH_SKIP
 
     val isMistapCategory: Boolean
         get() = this == DIALOG_CANCEL || this == MISTAP_PULLBACK
@@ -54,7 +58,9 @@ data class AppConfig(
     val keepAliveNotificationEnabled: Boolean = true,
     val toastFeedbackEnabled: Boolean = true,
     val autoStartConfirmed: Boolean = false,
-    val whitelistPackages: Set<String> = emptySet()
+    val whitelistPackages: Set<String> = emptySet(),
+    val ocrFallbackEnabled: Boolean = false,
+    val ocrConsentAccepted: Boolean = false
 )
 
 data class KeepAliveStatus(
@@ -65,7 +71,9 @@ data class KeepAliveStatus(
     val keepAliveNotificationEnabled: Boolean = true,
     val foregroundServiceRunning: Boolean = false,
     val lastRecovery: String? = null,
-    val autoStartConfirmed: Boolean = false
+    val autoStartConfirmed: Boolean = false,
+    val ocrSupportedOnDevice: Boolean = false,
+    val ocrScreenshotCapable: Boolean = false
 ) {
     val accessibilityReady: Boolean
         get() = accessibilityServiceAlive

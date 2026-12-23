@@ -558,7 +558,7 @@
       <div class="meta-tags">
         <span class="tag accent">零联网权限</span>
         <span class="tag">Android 8.0 – 17</span>
-        <span class="tag">版本 v1.0.0</span>
+        <span class="tag">版本 v1.0.5</span>
       </div>
     </header>
 
@@ -579,17 +579,17 @@
 
       <div class="callout info" style="margin-bottom: 16px;">
         <div class="callout-title">隐私与离线承诺</div>
-        「清屏」未申请任何网络访问权限（无 <code>INTERNET</code> / <code>ACCESS_NETWORK_STATE</code>），并已关闭安卓云端自动备份（<code>allowBackup=false</code>）。所有广告识别、规则匹配和拦截统计均只在你的手机本地完成，物理上无法联网上传任何数据。
+        「清屏」未申请任何网络访问权限（无 <code>INTERNET</code> / <code>ACCESS_NETWORK_STATE</code>），并已关闭安卓云端自动备份（<code>allowBackup=false</code>）。所有规则匹配、拦截统计以及可选的本地 OCR 兜底识别均只在你的手机本地离线完成；OCR 取帧画面仅在内存中短暂存在并立即释放，绝不写入本地存储，物理上也无法联网上传任何数据。
       </div>
 
       <div class="grid-2">
         <div class="feature-box">
-          <h3>开屏广告自动跳过</h3>
-          <p>事件驱动识别，不在后台死循环耗电，在应用启动后的 7 秒保护窗内毫秒级自动点击“跳过”。</p>
+          <h3>双层开屏广告跳过（无障碍优先 + 可选本地 OCR）</h3>
+          <p>第一层无障碍事件驱动毫秒级识别，第二层提供可选的本地离线 OCR 兜底，覆盖部分无障碍树不可见的自绘开屏广告。</p>
           <ul>
-            <li>内置 24 款主流应用专属规则与通用倒计时/关键词识别（如“跳过”“3s 跳过”“跳过广告”）。</li>
-            <li>同时读取按钮文字与无障碍描述，兼容只显示数字倒计时的按钮。</li>
-            <li>内置防误点过滤：自动忽略“跳过登录 / 跳过更新 / 跳过此步骤 / 输入框 / 超大区块”及 1.5 秒重复冷却。</li>
+            <li><strong>第一层（无障碍优先）：</strong>内置 24 款主流应用专属规则与通用开屏模板，在 7 秒启动窗内自动跳过，并带防误点排除词与 1.5 秒冷却。</li>
+            <li><strong>第二层（本地 OCR 兜底，Android 11+）：</strong>默认关闭，需用户在「守护」页明确授权开启。仅在无障碍未命中且处于 7 秒开屏窗口内短暂采样（最多 3 帧），绝不持续截屏。</li>
+            <li><strong>多重证据防误触：</strong>OCR 需同时结合「跳过」/倒计时文字、按钮轮廓与广告标识，证据不足宁可漏拦也绝不点击。</li>
           </ul>
         </div>
 
@@ -609,7 +609,7 @@
           <ul>
             <li>支持按 <strong>今日 / 近 7 天 / 全部</strong> 筛选，展示总次数、开屏跳过与误触拦截拆分及估算节省时间。</li>
             <li>排行列表直接显示每个已安装应用的<strong>真实系统图标</strong>与中文名称。</li>
-            <li>点击任意应用可展开详情面板，查看最近拦截时间与命中规则，并支持一键加入白名单或单独清空记录。</li>
+            <li>点击任意应用可展开详情面板，查看最近拦截时间、命中类型（区分「开屏跳过 / 本地OCR跳过 / 弹窗拦截 / 误触拉回」）与预设规则说明，并支持一键加入白名单或单独清空记录。</li>
           </ul>
         </div>
 
@@ -794,9 +794,14 @@
           </thead>
           <tbody>
             <tr>
-              <td><strong>开屏广告自动跳过</strong></td>
+              <td><strong>第一层：无障碍开屏跳过</strong></td>
               <td><span class="badge-ok">稳定支持</span></td>
-              <td>覆盖绝大多数带文字/倒计时/无障碍标签的开屏跳过按钮；仅极少数无任何文字与控件属性的纯图随机位置按钮可能漏拦。</td>
+              <td>优先覆盖带文字、倒计时或无障碍标签的标准开屏跳过按钮；低功耗事件驱动，所有受支持安卓版本均可用。</td>
+            </tr>
+            <tr>
+              <td><strong>第二层：本地 OCR 兜底</strong></td>
+              <td><span class="badge-ok">可选开启（Android 11+）</span></td>
+              <td>默认关闭，需用户知情授权后开启。仅在进入应用 7 秒开屏窗内且无障碍未命中时短暂采样（最多 3 帧），画面仅驻留内存用完即释放，不落盘不联网。基于多重证据门控，对纯图标无文字、无广告证据或 <code>FLAG_SECURE</code> 受保护页不会点击，不承诺 100% 拦截。覆盖升级后如系统未激活取帧能力，会自动平滑回退到第一层无障碍识别。</td>
             </tr>
             <tr>
               <td><strong>跳转确认弹窗取消</strong></td>
@@ -836,7 +841,7 @@
         <div class="card-pad">
           <div style="font-weight: 650; margin-bottom: 8px;">安装包实际声明的全部权限（不含网络权限）</div>
           <p style="margin: 0; color: var(--muted); font-size: 13.5px;">
-            <code>BIND_ACCESSIBILITY_SERVICE</code>（核心跳过与防误触）、
+            <code>BIND_ACCESSIBILITY_SERVICE</code>（核心跳过、防误触及 Android 11+ 可选的按需无障碍取帧能力 <code>canTakeScreenshot</code>）、
             <code>RECEIVE_BOOT_COMPLETED</code>（开机恢复守护）、
             <code>FOREGROUND_SERVICE</code> &amp; <code>FOREGROUND_SERVICE_SPECIAL_USE</code>（通知栏常驻守护）、
             <code>POST_NOTIFICATIONS</code>（展示常驻守护状态）、
@@ -871,6 +876,12 @@
           <summary>为什么在统计页里看到某些已卸载的应用没有彩色图标？</summary>
           <div class="faq-body">
             应用图标实时读取自手机系统，如果某个应用事后被卸载了，系统里已不再保留它的图标，清屏会自动用一个干净的首字母方块代替，不影响原有统计数字。
+          </div>
+        </details>
+        <details>
+          <summary>「自绘广告本地识别（OCR 兜底）」会一直截屏或保存图片吗？覆盖升级后不生效怎么办？</summary>
+          <div class="faq-body">
+            不会。该功能默认关闭且仅在 Android 11 及以上设备可用，开启后也只在第一层无障碍未命中且处于进入应用后的 7 秒开屏窗口内短暂采样（最多 3 帧），绝不在日常浏览中持续截屏。画面只在内存中分析并立即回收释放，不保存到相册或本地文件，且应用零联网权限。若是旧版本覆盖升级安装，系统可能尚未激活无障碍取帧能力（此时会自动回退为无障碍识别），在系统无障碍中关闭再重新开启一次「清屏」即可生效。
           </div>
         </details>
         <details>

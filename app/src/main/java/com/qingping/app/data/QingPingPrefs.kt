@@ -13,6 +13,8 @@ class QingPingPrefs(context: Context) {
     val config: StateFlow<AppConfig> = _config.asStateFlow()
 
     private fun loadConfig(): AppConfig {
+        val ocrConsentAccepted = prefs.getBoolean(KEY_OCR_CONSENT_ACCEPTED, false)
+        val ocrFallbackEnabled = ocrConsentAccepted && prefs.getBoolean(KEY_OCR_FALLBACK_ENABLED, false)
         return AppConfig(
             masterEnabled = prefs.getBoolean(KEY_MASTER_ENABLED, true),
             splashSkipEnabled = prefs.getBoolean(KEY_SPLASH_ENABLED, true),
@@ -21,22 +23,30 @@ class QingPingPrefs(context: Context) {
             keepAliveNotificationEnabled = prefs.getBoolean(KEY_KEEP_ALIVE_NOTIFICATION, true),
             toastFeedbackEnabled = prefs.getBoolean(KEY_TOAST_FEEDBACK, true),
             autoStartConfirmed = prefs.getBoolean(KEY_AUTO_START_CONFIRMED, false),
-            whitelistPackages = prefs.getStringSet(KEY_WHITELIST, emptySet())?.toSet() ?: emptySet()
+            whitelistPackages = prefs.getStringSet(KEY_WHITELIST, emptySet())?.toSet() ?: emptySet(),
+            ocrFallbackEnabled = ocrFallbackEnabled,
+            ocrConsentAccepted = ocrConsentAccepted
         )
     }
 
     @Synchronized
     fun update(transform: (AppConfig) -> AppConfig): AppConfig {
-        val updated = transform(_config.value)
+        val raw = transform(_config.value)
+        val updated = raw.copy(
+            mistapWindowSeconds = raw.mistapWindowSeconds.coerceIn(2, 8),
+            ocrFallbackEnabled = raw.ocrConsentAccepted && raw.ocrFallbackEnabled
+        )
         prefs.edit()
             .putBoolean(KEY_MASTER_ENABLED, updated.masterEnabled)
             .putBoolean(KEY_SPLASH_ENABLED, updated.splashSkipEnabled)
             .putBoolean(KEY_MISTAP_ENABLED, updated.mistapGuardEnabled)
-            .putInt(KEY_MISTAP_WINDOW_SECONDS, updated.mistapWindowSeconds.coerceIn(2, 8))
+            .putInt(KEY_MISTAP_WINDOW_SECONDS, updated.mistapWindowSeconds)
             .putBoolean(KEY_KEEP_ALIVE_NOTIFICATION, updated.keepAliveNotificationEnabled)
             .putBoolean(KEY_TOAST_FEEDBACK, updated.toastFeedbackEnabled)
             .putBoolean(KEY_AUTO_START_CONFIRMED, updated.autoStartConfirmed)
             .putStringSet(KEY_WHITELIST, updated.whitelistPackages.toSet())
+            .putBoolean(KEY_OCR_FALLBACK_ENABLED, updated.ocrFallbackEnabled)
+            .putBoolean(KEY_OCR_CONSENT_ACCEPTED, updated.ocrConsentAccepted)
             .apply()
         _config.value = updated
         return updated
@@ -51,5 +61,7 @@ class QingPingPrefs(context: Context) {
         private const val KEY_TOAST_FEEDBACK = "toast_feedback"
         private const val KEY_AUTO_START_CONFIRMED = "auto_start_confirmed"
         private const val KEY_WHITELIST = "whitelist_packages"
+        private const val KEY_OCR_FALLBACK_ENABLED = "ocr_fallback_enabled"
+        private const val KEY_OCR_CONSENT_ACCEPTED = "ocr_consent_accepted"
     }
 }
