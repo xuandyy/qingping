@@ -60,14 +60,22 @@ class SplashWidgetTest {
                     activity.setContentView(frame)
                 }
                 val automation = instrumentation.uiAutomation
+                instrumentation.waitForIdleSync()
                 automation.waitForIdle(300, 5000)
+                // All synthetic scenes replace the same Activity root; do not read the previous scene's cache.
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) automation.clearCache()
                 val root = requireNotNull(automation.rootInActiveWindow)
                 assertEquals(ctx.packageName, root.packageName.toString())
                 val bounds = Rect().also(root::getBoundsInScreen)
                 val snap = AccessibilityNodeMapper.capture(root)
                 try {
                     val d = matcher.findMatch("unknown.fixture", "MainActivity", snap.nodes,
-                        bounds.right, bounds.bottom, true, false) as MatchDecision.ClickNode
+                        bounds.right, bounds.bottom, true, false)
+                    val fixtureLabels = setOfNotNull(scene.badge, scene.prompt, scene.link, scene.skip)
+                    assertTrue("fixture ${scene.badge}/${scene.skip}: $bounds; " +
+                        snap.nodes.filter { it.text in fixtureLabels }.map { "${it.text}:${it.isVisibleToUser}:${it.bounds}" },
+                        d is MatchDecision.ClickNode)
+                    d as MatchDecision.ClickNode
                     assertTrue(d.semanticOnly)
                     assertEquals("开屏广告 · 独立倒计时按钮", d.ruleLabel)
                     assertTrue(snap.rawNodes[d.nodeIndex].performAction(AccessibilityNodeInfo.ACTION_CLICK))
