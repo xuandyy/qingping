@@ -1,6 +1,7 @@
 package com.qingping.app.engine
 
 import android.graphics.Rect
+import android.os.Build
 import android.view.accessibility.AccessibilityNodeInfo
 
 data class UiRect(
@@ -28,14 +29,39 @@ data class UiNodeSnapshot(
     val isEnabled: Boolean,
     val parentIndex: Int
 ) {
+    /** 同时返回 text 与 contentDescription，避免 text="3" 时漏掉 contentDescription="跳过广告" */
+    val candidateLabels: List<String>
+        get() {
+            val t = text?.trim().orEmpty()
+            val d = contentDescription?.trim().orEmpty()
+            return when {
+                t.isNotEmpty() && d.isNotEmpty() && !t.equals(d, ignoreCase = true) -> listOf(t, d)
+                t.isNotEmpty() -> listOf(t)
+                d.isNotEmpty() -> listOf(d)
+                else -> emptyList()
+            }
+        }
+
     val labelText: String
-        get() = (text?.takeIf { it.isNotBlank() } ?: contentDescription.orEmpty()).trim()
+        get() = candidateLabels.firstOrNull().orEmpty()
 }
 
 data class SnapshotResult(
     val nodes: List<UiNodeSnapshot>,
     val rawNodes: List<AccessibilityNodeInfo>
-)
+) {
+    fun recycleLegacyNodes() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            for (node in rawNodes) {
+                try {
+                    @Suppress("DEPRECATION")
+                    node.recycle()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+}
 
 object AccessibilityNodeMapper {
     private const val MAX_DEPTH = 22

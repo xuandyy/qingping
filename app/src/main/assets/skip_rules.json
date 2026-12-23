@@ -1,15 +1,16 @@
 {
-  "version": 1,
+  "version": 2,
   "globalSkipKeywords": [
     "跳过",
     "跳过广告",
     "关闭广告",
     "跳过开屏",
-    "Skip",
-    "SKIP"
+    "Skip"
   ],
   "excludedSkipPhrases": [
     "跳过此步骤",
+    "跳过此项",
+    "跳过当前",
     "跳过登录",
     "跳过注册",
     "跳过绑定",
@@ -43,6 +44,18 @@
     "打开快应用",
     "打开第三方应用"
   ],
+  "jumpDialogSafeTargetHints": [
+    "支付宝",
+    "微信",
+    "云闪付",
+    "银联",
+    "QQ",
+    "银行",
+    "浏览器",
+    "短信",
+    "电话",
+    "地图"
+  ],
   "jumpDialogCancelLabels": [
     "取消",
     "拒绝",
@@ -54,13 +67,16 @@
     "忽略"
   ],
   "defaultSafeBridgePackages": [
+    "android",
     "com.qingping.app",
     "com.android.systemui",
     "com.android.settings",
+    "com.android.intentresolver",
     "com.android.permissioncontroller",
     "com.google.android.permissioncontroller",
     "com.android.packageinstaller",
     "com.google.android.packageinstaller",
+    "com.miui.securitycenter",
     "com.android.camera",
     "com.android.camera2",
     "com.android.dialer",
@@ -70,9 +86,16 @@
     "com.tencent.mm",
     "com.eg.android.AlipayGphone",
     "com.tencent.mobileqq",
+    "com.unionpay",
     "com.android.chrome",
     "com.microsoft.emmx",
-    "org.mozilla.firefox"
+    "org.mozilla.firefox",
+    "com.tencent.wetype",
+    "com.baidu.input",
+    "com.baidu.input_huawei",
+    "com.iflytek.inputmethod",
+    "com.sohu.inputmethod.sogou",
+    "com.samsung.android.honeyboard"
   ],
   "appRules": [
     {
@@ -84,13 +107,13 @@
     {
       "packageName": "com.taobao.taobao",
       "appName": "淘宝",
-      "viewIds": ["com.taobao.taobao:id/close", "com.taobao.taobao:id/tv_close"],
+      "viewIds": ["com.taobao.taobao:id/splash_skip_btn"],
       "keywords": ["跳过", "跳过广告"]
     },
     {
       "packageName": "tv.danmaku.bili",
       "appName": "哔哩哔哩",
-      "viewIds": ["tv.danmaku.bili:id/count_down", "tv.danmaku.bili:id/skip"],
+      "viewIds": ["tv.danmaku.bili:id/skip"],
       "keywords": ["跳过", "跳过广告"]
     },
     {
@@ -126,13 +149,13 @@
     {
       "packageName": "com.jingdong.app.mall",
       "appName": "京东",
-      "viewIds": ["com.jingdong.app.mall:id/close", "com.jingdong.app.mall:id/skip"],
+      "viewIds": ["com.jingdong.app.mall:id/skip"],
       "keywords": ["跳过", "跳过广告"]
     },
     {
       "packageName": "com.sankuai.meituan",
       "appName": "美团",
-      "viewIds": ["com.sankuai.meituan:id/close_btn", "com.sankuai.meituan:id/skip_btn"],
+      "viewIds": ["com.sankuai.meituan:id/skip_btn"],
       "keywords": ["跳过", "跳过广告"]
     },
     {
@@ -150,7 +173,7 @@
     {
       "packageName": "com.qiyi.video",
       "appName": "爱奇艺",
-      "viewIds": ["com.qiyi.video:id/unused_res_a"],
+      "viewIds": [],
       "keywords": ["跳过", "关闭广告"]
     },
     {

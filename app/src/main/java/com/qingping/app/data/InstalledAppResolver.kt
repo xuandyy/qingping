@@ -5,17 +5,20 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.util.LruCache
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
 import com.qingping.app.model.InstalledAppInfo
+import java.util.Collections
 
 class InstalledAppResolver(context: Context) {
 
     private val appContext = context.applicationContext
     private val packageManager: PackageManager = appContext.packageManager
     private val nameCache = HashMap<String, String>()
-    private val iconCache = LruCache<String, ImageBitmap>(120)
+    private val iconCache = LruCache<String, ImageBitmap>(180)
+    private val missingIcons: MutableSet<String> = Collections.synchronizedSet(HashSet())
 
     fun resolveAppName(packageName: String): String {
         synchronized(nameCache) {
@@ -36,12 +39,28 @@ class InstalledAppResolver(context: Context) {
         return label
     }
 
-    fun resolveAppIcon(packageName: String, sizePx: Int = 96): ImageBitmap? {
+    fun getCachedIcon(packageName: String): ImageBitmap? = iconCache.get(packageName)
+
+    fun resolveAppIcon(packageName: String, maxSizePx: Int = 144): ImageBitmap? {
         iconCache.get(packageName)?.let { return it }
+        if (packageName in missingIcons) return null
+
         val bitmap = try {
             val drawable = packageManager.getApplicationIcon(packageName)
-            drawable.toBitmap(width = sizePx, height = sizePx).asImageBitmap()
+            val intrinsicW = drawable.intrinsicWidth
+            val intrinsicH = drawable.intrinsicHeight
+            val (w, h) = if (intrinsicW > 0 && intrinsicH > 0) {
+                if (intrinsicW >= intrinsicH) {
+                    maxSizePx to (maxSizePx * intrinsicH / intrinsicW).coerceAtLeast(1)
+                } else {
+                    (maxSizePx * intrinsicW / intrinsicH).coerceAtLeast(1) to maxSizePx
+                }
+            } else {
+                maxSizePx to maxSizePx
+            }
+            drawable.toBitmap(width = w, height = h).asImageBitmap()
         } catch (_: Exception) {
+            missingIcons.add(packageName)
             null
         }
         if (bitmap != null) {
@@ -50,7 +69,7 @@ class InstalledAppResolver(context: Context) {
         return bitmap
     }
 
-    fun listLaunchableApps(includeSystem: Boolean = false): List<InstalledAppInfo> {
+    fun listLaunchableApps(includeSystem: Boolean = true): List<InstalledAppInfo> {
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolved = packageManager.queryIntentActivities(launcherIntent, 0)
         val selfPkg = appContext.packageName
@@ -86,6 +105,15 @@ class InstalledAppResolver(context: Context) {
             packageManager.queryIntentActivities(homeIntent, 0)
                 .mapNotNull { it.activityInfo?.packageName }
                 .toSet()
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    fun resolveEnabledImePackages(): Set<String> {
+        return try {
+            val imm = appContext.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.enabledInputMethodList?.mapNotNull { it.packageName }?.toSet() ?: emptySet()
         } catch (_: Exception) {
             emptySet()
         }

@@ -14,6 +14,12 @@ import java.util.Calendar
 class QingPingDatabaseHelper(context: Context) :
     SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        // 启用 WAL 模式，读写并发不卡顿
+        db.enableWriteAheadLogging()
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -92,7 +98,7 @@ class QingPingDatabaseHelper(context: Context) :
     fun queryAppStats(range: StatsRange, nowMs: Long = System.currentTimeMillis()): List<AppBlockStat> {
         val sinceMs = when (range) {
             StatsRange.TODAY -> startOfDayMs(nowMs)
-            StatsRange.LAST_7_DAYS -> startOfDayMs(nowMs) - 6L * DAY_MS
+            StatsRange.LAST_7_DAYS -> startOfDaysAgoMs(nowMs, 6)
             StatsRange.ALL -> 0L
         }
 
@@ -131,19 +137,6 @@ class QingPingDatabaseHelper(context: Context) :
             }
         }
         return result
-    }
-
-    fun queryRangeTotals(range: StatsRange, nowMs: Long = System.currentTimeMillis()): Triple<Int, Int, Int> {
-        val stats = queryAppStats(range, nowMs)
-        var total = 0
-        var splash = 0
-        var mistap = 0
-        for (item in stats) {
-            total += item.totalCount
-            splash += item.splashCount
-            mistap += item.mistapCount
-        }
-        return Triple(total, splash, mistap)
     }
 
     fun queryRecentEvents(packageName: String, limit: Int = 20): List<BlockEvent> {
@@ -186,11 +179,21 @@ class QingPingDatabaseHelper(context: Context) :
         private const val DB_NAME = "qingping_stats.db"
         private const val DB_VERSION = 1
         private const val TABLE_EVENTS = "block_events"
-        private const val DAY_MS = 24L * 60L * 60L * 1000L
 
         fun startOfDayMs(nowMs: Long): Long {
             val cal = Calendar.getInstance()
             cal.timeInMillis = nowMs
+            cal.set(Calendar.HOUR_OF_DAY, 0)
+            cal.set(Calendar.MINUTE, 0)
+            cal.set(Calendar.SECOND, 0)
+            cal.set(Calendar.MILLISECOND, 0)
+            return cal.timeInMillis
+        }
+
+        fun startOfDaysAgoMs(nowMs: Long, daysAgo: Int): Long {
+            val cal = Calendar.getInstance()
+            cal.timeInMillis = nowMs
+            cal.add(Calendar.DAY_OF_YEAR, -daysAgo)
             cal.set(Calendar.HOUR_OF_DAY, 0)
             cal.set(Calendar.MINUTE, 0)
             cal.set(Calendar.SECOND, 0)

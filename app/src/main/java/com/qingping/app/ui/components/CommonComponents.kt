@@ -30,7 +30,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -108,9 +107,15 @@ fun CobaltSwitch(
             checkedThumbColor = colors.cobaltOnAccent,
             checkedTrackColor = colors.cobalt,
             checkedBorderColor = colors.cobalt,
-            uncheckedThumbColor = colors.surface,
-            uncheckedTrackColor = colors.hairline,
-            uncheckedBorderColor = colors.hairline
+            uncheckedThumbColor = colors.switchOffThumb,
+            uncheckedTrackColor = colors.switchOffTrack,
+            uncheckedBorderColor = colors.switchOffTrack,
+            disabledCheckedThumbColor = colors.cobaltOnAccent.copy(alpha = 0.7f),
+            disabledCheckedTrackColor = colors.cobalt.copy(alpha = 0.35f),
+            disabledCheckedBorderColor = colors.cobalt.copy(alpha = 0.35f),
+            disabledUncheckedThumbColor = colors.switchOffThumb.copy(alpha = 0.6f),
+            disabledUncheckedTrackColor = colors.switchOffTrack.copy(alpha = 0.45f),
+            disabledUncheckedBorderColor = colors.switchOffTrack.copy(alpha = 0.45f)
         )
     )
 }
@@ -136,7 +141,7 @@ fun <T> SegmentedSelector(
         items.forEach { item ->
             val isSelected = item == selected
             val bg by animateColorAsState(
-                targetValue = if (isSelected) colors.surface else colors.subtleBlock,
+                targetValue = if (isSelected) colors.segmentSelected else colors.subtleBlock,
                 label = "seg_bg"
             )
             val fg by animateColorAsState(
@@ -146,7 +151,7 @@ fun <T> SegmentedSelector(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(34.dp)
+                    .height(36.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(bg)
                     .then(
@@ -176,7 +181,7 @@ fun <T> SegmentedSelector(
 }
 
 /**
- * 真实已安装应用图标展示组件（异步加载 + 内存缓存 + 卸载兜底首字母块）。
+ * 真实已安装应用图标展示组件：优先同步命中内存缓存避免闪烁，按原比例渲染不拉伸，卸载后退回首字母块。
  */
 @Composable
 fun AppIconBox(
@@ -187,27 +192,30 @@ fun AppIconBox(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalQingPingColors.current
-    var bitmap by remember(packageName) { mutableStateOf<ImageBitmap?>(null) }
+    var bitmap by remember(packageName) {
+        mutableStateOf(appResolver.getCachedIcon(packageName))
+    }
 
     LaunchedEffect(packageName) {
-        bitmap = withContext(Dispatchers.IO) {
-            appResolver.resolveAppIcon(packageName)
+        if (bitmap == null) {
+            bitmap = withContext(Dispatchers.IO) {
+                appResolver.resolveAppIcon(packageName)
+            }
         }
     }
 
-    val shape = RoundedCornerShape(10.dp)
     val loaded = bitmap
     if (loaded != null) {
         Image(
             bitmap = loaded,
             contentDescription = appName,
-            contentScale = ContentScale.Crop,
+            contentScale = ContentScale.Fit,
             modifier = modifier
                 .size(size)
-                .clip(shape)
-                .border(0.5.dp, colors.hairline, shape)
+                .clip(RoundedCornerShape(9.dp))
         )
     } else {
+        val shape = RoundedCornerShape(9.dp)
         Box(
             modifier = modifier
                 .size(size)

@@ -1,6 +1,7 @@
 package com.qingping.app.ui
 
 import android.app.Application
+import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.qingping.app.QingPingApp
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -32,9 +34,15 @@ data class MainUiState(
     val rangeSplash: Int = 0,
     val rangeMistap: Int = 0,
     val appStats: List<AppBlockStat> = emptyList(),
+    val whitelistPreviewNames: List<String> = emptyList(),
     val installedApps: List<InstalledAppInfo> = emptyList(),
     val installedAppsLoaded: Boolean = false,
-    val totalBuiltInRules: Int = 0
+    val splashRuleCount: Int = 0
+)
+
+private data class InstalledSnapshot(
+    val apps: List<InstalledAppInfo>,
+    val loaded: Boolean
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -44,51 +52,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val appResolver: InstalledAppResolver = repo.appResolver
 
     private val _selectedRange = MutableStateFlow(StatsRange.ALL)
-    private val _keepAlive = MutableStateFlow(
-        KeepAliveInspector.inspect(appContext, repo.config.value.autoStartConfirmed)
-    )
-    private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
-    private val _installedAppsLoaded = MutableStateFlow(false)
+    private val _refreshTick = MutableStateFlow(0L)
+    private val _installed = MutableStateFlow(InstalledSnapshot(emptyList(), false))
 
     private val _uiState = MutableStateFlow(
         MainUiState(
             config = repo.config.value,
-            keepAlive = _keepAlive.value,
-            totalBuiltInRules = repo.ruleConfig.totalRuleCount
+            keepAlive = KeepAliveInspector.inspect(appContext, repo.config.value),
+            splashRuleCount = repo.ruleConfig.splashRuleCount
         )
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     init {
         viewModelScope.launch {
-            combine(
+            val coreFlow = combine(
                 repo.config,
                 repo.statsVersion,
                 _selectedRange,
-                _keepAlive,
+                _refreshTick,
                 QingPingAccessibilityService.isRunning
-            ) { config, _, range, keepAlive, serviceAlive ->
-                Triple(config, range, keepAlive.copy(accessibilityServiceAlive = serviceAlive))
-            }.collect { (config, range, keepAlive) ->
-                val (summary, stats, totals) = withContext(Dispatchers.IO) {
+            ) { config, _, range, _, _ ->
+                Pair(config, range)
+            }
+
+            combine(coreFlow, _installed) { (config, range), installed ->
+                Triple(config, range, installed)
+            }.collect { (config, range, installed) ->
+                val keepAlive = KeepAliveInspector.inspect(appContext, config)
+                val (summary, stats, whitelistNames) = withContext(Dispatchers.IO) {
+                    val now = System.currentTimeMillis()
                     Triple(
-                        repo.getSummary(),
-                        repo.getAppStats(range),
-                        repo.getRangeTotals(range)
+                        repo.getSummary(now),
+                        repo.getAppStats(range, now),
+                        config.whitelistPackages.map { appResolver.resolveAppName(it) }.sorted()
                     )
                 }
-                _uiState.value = _uiState.value.copy(
+
+                var rangeTotal = 0
+                var rangeSplash = 0
+                var rangeMistap = 0
+                for (item in stats) {
+                    rangeTotal += item.totalCount
+                    rangeSplash += item.splashCount
+                    rangeMistap += item.mistapCount
+                }
+
+                _uiState.value = MainUiState(
                     config = config,
                     keepAlive = keepAlive,
                     summary = summary,
                     selectedRange = range,
-                    rangeTotal = totals.first,
-                    rangeSplash = totals.second,
-                    rangeMistap = totals.third,
+                    rangeTotal = rangeTotal,
+                    rangeSplash = rangeSplash,
+                    rangeMistap = rangeMistap,
                     appStats = stats,
-                    installedApps = _installedApps.value,
-                    installedAppsLoaded = _installedAppsLoaded.value,
-                    totalBuiltInRules = repo.ruleConfig.totalRuleCount
+                    whitelistPreviewNames = whitelistNames,
+                    installedApps = installed.apps,
+                    installedAppsLoaded = installed.loaded,
+                    splashRuleCount = repo.ruleConfig.splashRuleCount
                 )
             }
         }
@@ -96,23 +118,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshStatus() {
-        val status = KeepAliveInspector.inspect(appContext, repo.config.value.autoStartConfirmed)
-        _keepAlive.value = status
-        GuardianForegroundService.sync(appContext)
+        val allowStart = KeepAliveInspector.isAccessibilityServiceEnabled(appContext)
+        GuardianForegroundService.sync(appContext, allowStartNew = allowStart)
+        _refreshTick.update { it + 1L }
     }
 
-    fun loadInstalledAppsIfNeeded(force: Boolean = false) {
-        if (_installedAppsLoaded.value && !force) return
+    fun loadInstalledApps(forceRefresh: Boolean = true) {
+        if (_installed.value.loaded && !forceRefresh) return
         viewModelScope.launch {
             val apps = withContext(Dispatchers.IO) {
-                appResolver.listLaunchableApps(includeSystem = false)
+                appResolver.listLaunchableApps(includeSystem = true)
             }
-            _installedApps.value = apps
-            _installedAppsLoaded.value = true
-            _uiState.value = _uiState.value.copy(
-                installedApps = apps,
-                installedAppsLoaded = true
-            )
+            _installed.value = InstalledSnapshot(apps = apps, loaded = true)
         }
     }
 
@@ -122,7 +139,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setMasterEnabled(enabled: Boolean): String {
         repo.updateConfig { it.copy(masterEnabled = enabled) }
-        GuardianForegroundService.sync(appContext)
+        GuardianForegroundService.sync(appContext, allowStartNew = false)
         return if (enabled) "已开启全局守护" else "已暂停全局守护"
     }
 
@@ -142,11 +159,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return "开屏保护窗已调整为 ${clamped} 秒"
     }
 
-    fun setKeepAliveNotificationEnabled(enabled: Boolean): String {
+    /** 返回 Pair(提示文案, 是否需要向系统申请通知权限) */
+    fun setKeepAliveNotificationEnabled(enabled: Boolean): Pair<String, Boolean> {
         repo.updateConfig { it.copy(keepAliveNotificationEnabled = enabled) }
-        GuardianForegroundService.sync(appContext)
-        refreshStatus()
-        return if (enabled) "已开启常驻守护通知" else "已关闭常驻守护通知"
+        val systemAllowed = NotificationManagerCompat.from(appContext).areNotificationsEnabled()
+        val allowStart = enabled && KeepAliveInspector.isAccessibilityServiceEnabled(appContext)
+        GuardianForegroundService.sync(appContext, allowStartNew = allowStart)
+        _refreshTick.update { it + 1L }
+        return when {
+            !enabled -> "已关闭常驻守护通知" to false
+            !systemAllowed -> "请先授予系统通知权限，常驻守护通知才能显示" to true
+            else -> "已开启常驻守护通知" to false
+        }
     }
 
     fun setToastFeedbackEnabled(enabled: Boolean): String {
@@ -156,7 +180,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAutoStartConfirmed(confirmed: Boolean): String {
         repo.updateConfig { it.copy(autoStartConfirmed = confirmed) }
-        refreshStatus()
+        _refreshTick.update { it + 1L }
         return if (confirmed) "已标记开机自启动为就绪" else "已取消自启动就绪标记"
     }
 
@@ -174,8 +198,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearAppStats(packageName: String, onDone: (String) -> Unit) {
         viewModelScope.launch {
-            val appName = appResolver.resolveAppName(packageName)
-            withContext(Dispatchers.IO) { repo.clearAppStats(packageName) }
+            val appName = withContext(Dispatchers.IO) {
+                val label = appResolver.resolveAppName(packageName)
+                repo.clearAppStats(packageName)
+                label
+            }
+            GuardianForegroundService.sync(appContext, allowStartNew = false)
             onDone("已清空「$appName」的拦截记录")
         }
     }
@@ -183,7 +211,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearAllStats(onDone: (String) -> Unit) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { repo.clearAllStats() }
-            GuardianForegroundService.sync(appContext)
+            GuardianForegroundService.sync(appContext, allowStartNew = false)
             onDone("已清空全部拦截统计")
         }
     }

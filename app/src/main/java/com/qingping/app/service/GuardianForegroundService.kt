@@ -23,18 +23,11 @@ class GuardianForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        ensureChannel()
+        ensureChannel(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            _isRunning.value = false
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
-        val notification = buildNotification()
+        val notification = buildNotification(this)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(
@@ -61,99 +54,110 @@ class GuardianForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun ensureChannel() {
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "清屏常驻守护",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "保持清屏在后台稳定运行并展示今日拦截次数"
-                setShowBadge(false)
-            }
-            manager.createNotificationChannel(channel)
-        }
-    }
-
-    private fun buildNotification(): Notification {
-        val repo = QingPingApp.from(this).repository
-        val config = repo.config.value
-        val summary = repo.getSummary()
-        val serviceAlive = QingPingAccessibilityService.isRunning.value ||
-            KeepAliveInspector.isAccessibilityServiceEnabled(this)
-
-        val title = when {
-            !serviceAlive -> "清屏 · 等待开启无障碍服务"
-            !config.masterEnabled -> "清屏 · 已暂停守护"
-            else -> "清屏守护运行中"
-        }
-
-        val text = when {
-            !serviceAlive -> "点此打开清屏，按指引完成保活与无障碍授权"
-            else -> "今日已拦截 ${summary.todayCount} 次 · 累计 ${summary.totalCount} 次"
-        }
-
-        val openIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            0,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setOngoing(true)
-            .setSilent(true)
-            .setOnlyAlertOnce(true)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .setContentIntent(pendingIntent)
-            .build()
-    }
-
     companion object {
         private const val CHANNEL_ID = "qingping_guardian_channel"
         private const val NOTIFICATION_ID = 1001
-        private const val ACTION_START = "com.qingping.app.action.START_GUARDIAN"
-        private const val ACTION_STOP = "com.qingping.app.action.STOP_GUARDIAN"
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
-        fun sync(context: Context) {
-            val app = QingPingApp.from(context)
-            val enabled = app.repository.config.value.keepAliveNotificationEnabled
-            val notificationsAllowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
-            if (enabled && notificationsAllowed) {
-                startOrUpdate(context)
-            } else if (_isRunning.value) {
-                stop(context)
+        private fun ensureChannel(context: Context) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "清屏常驻守护",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "保持清屏在后台稳定运行并展示今日拦截次数"
+                    setShowBadge(false)
+                }
+                manager.createNotificationChannel(channel)
             }
         }
 
-        fun startOrUpdate(context: Context) {
-            val intent = Intent(context, GuardianForegroundService::class.java).apply {
-                action = ACTION_START
+        private fun buildNotification(context: Context): Notification {
+            val repo = QingPingApp.from(context).repository
+            val config = repo.config.value
+            val summary = repo.getSummary()
+            val serviceAlive = QingPingAccessibilityService.isRunning.value ||
+                KeepAliveInspector.isAccessibilityServiceEnabled(context)
+
+            val title = when {
+                !serviceAlive -> "清屏 · 等待开启无障碍服务"
+                !config.masterEnabled -> "清屏 · 已暂停守护"
+                else -> "清屏守护运行中"
             }
+
+            val text = when {
+                !serviceAlive -> "点此打开清屏，按指引完成保活与无障碍授权"
+                else -> "今日已拦截 ${summary.todayCount} 次 · 累计 ${summary.totalCount} 次"
+            }
+
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                0,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            return NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stat_qingping)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setOngoing(true)
+                .setSilent(true)
+                .setOnlyAlertOnce(true)
+                .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .setContentIntent(pendingIntent)
+                .build()
+        }
+
+        /**
+         * 同步常驻通知状态：
+         * - 若已在运行，仅原地刷新通知（避免反复调用 startForegroundService）；
+         * - 仅当 allowStartNew == true 且通知权限和开关均允许时才启动新前台服务。
+         */
+        fun sync(context: Context, allowStartNew: Boolean = true) {
+            val appContext = context.applicationContext
+            val app = QingPingApp.from(appContext)
+            val enabled = app.repository.config.value.keepAliveNotificationEnabled
+            val notificationsAllowed = NotificationManagerCompat.from(appContext).areNotificationsEnabled()
+
+            if (!enabled || !notificationsAllowed) {
+                if (_isRunning.value) stop(appContext)
+                return
+            }
+
+            if (_isRunning.value) {
+                try {
+                    ensureChannel(appContext)
+                    val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    manager.notify(NOTIFICATION_ID, buildNotification(appContext))
+                } catch (_: Exception) {
+                }
+            } else if (allowStartNew) {
+                startNew(appContext)
+            }
+        }
+
+        private fun startNew(context: Context) {
+            val intent = Intent(context, GuardianForegroundService::class.java)
             try {
                 context.startForegroundService(intent)
             } catch (_: Exception) {
-                // 部分高版本安卓禁止从纯后台静默拉起前台服务，避免崩溃
+                // 部分高版本安卓禁止从纯后台静默拉起前台服务，安全忽略不崩溃
             }
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, GuardianForegroundService::class.java).apply {
-                action = ACTION_STOP
-            }
             try {
-                context.startService(intent)
+                context.stopService(Intent(context, GuardianForegroundService::class.java))
             } catch (_: Exception) {
+            } finally {
                 _isRunning.value = false
             }
         }

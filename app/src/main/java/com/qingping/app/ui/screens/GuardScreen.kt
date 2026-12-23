@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,7 +54,7 @@ fun GuardScreen(
 ) {
     val colors = LocalQingPingColors.current
     val haptic = LocalHapticFeedback.current
-    val numberFormat = NumberFormat.getIntegerInstance(Locale.US)
+    val numberFormat = remember { NumberFormat.getIntegerInstance(Locale.US) }
 
     val isGuarding = state.keepAlive.accessibilityReady && state.config.masterEnabled
     val statusText = when {
@@ -73,7 +75,6 @@ fun GuardScreen(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        // 顶部标题与状态
         item {
             Column {
                 Text(
@@ -102,7 +103,6 @@ fun GuardScreen(
             }
         }
 
-        // 未开启无障碍时的清晰直达引导条
         if (!state.keepAlive.accessibilityReady) {
             item {
                 Row(
@@ -144,7 +144,6 @@ fun GuardScreen(
             }
         }
 
-        // 主开关卡片
         item {
             UtilitySurfaceCard {
                 Row(
@@ -181,7 +180,6 @@ fun GuardScreen(
             }
         }
 
-        // 今日概览（三列等宽冷灰卡片，贴合方案二）
         item {
             Column {
                 SectionLabel("今日概览")
@@ -211,14 +209,13 @@ fun GuardScreen(
             }
         }
 
-        // 拦截设置分组列表
         item {
             Column {
                 SectionLabel("拦截策略")
                 UtilitySurfaceCard {
                     SettingSwitchRow(
                         title = "开屏广告跳过",
-                        subtitle = "自动识别“跳过”按钮与内置 ${state.totalBuiltInRules} 条规则",
+                        subtitle = "启动 7 秒窗内自动跳过 · 内置 ${state.splashRuleCount} 条开屏规则",
                         checked = state.config.splashSkipEnabled,
                         enabled = state.config.masterEnabled,
                         onCheckedChange = onToggleSplash
@@ -226,48 +223,62 @@ fun GuardScreen(
                     HairlineDivider()
                     SettingSwitchRow(
                         title = "误触跳转拦截与拉回",
-                        subtitle = "自动点掉外部跳转弹窗，并在开屏保护窗内误跳时自动返回",
+                        subtitle = "拦截开屏期跳转弹窗与意外跳走（自动放行支付宝/微信支付）",
                         checked = state.config.mistapGuardEnabled,
                         enabled = state.config.masterEnabled,
                         onCheckedChange = onToggleMistap
                     )
                     if (state.config.mistapGuardEnabled) {
+                        val chipsEnabled = state.config.masterEnabled
                         HairlineDivider()
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
                                 text = "开屏误触保护窗",
-                                color = colors.inkSecondary,
+                                color = if (chipsEnabled) colors.inkSecondary else colors.inkTertiary,
                                 fontSize = 13.sp
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf(2, 4, 6).forEach { sec ->
                                     val selected = state.config.mistapWindowSeconds == sec
+                                    val chipBg = when {
+                                        !chipsEnabled -> colors.subtleBlock.copy(alpha = 0.55f)
+                                        selected -> colors.cobaltSoft
+                                        else -> colors.subtleBlock
+                                    }
+                                    val chipBorder = when {
+                                        !chipsEnabled -> colors.hairline
+                                        selected -> colors.cobalt
+                                        else -> colors.hairline
+                                    }
+                                    val chipText = when {
+                                        !chipsEnabled -> colors.inkTertiary
+                                        selected -> colors.cobalt
+                                        else -> colors.inkSecondary
+                                    }
                                     Box(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(7.dp))
-                                            .background(if (selected) colors.cobaltSoft else colors.subtleBlock)
-                                            .border(
-                                                1.dp,
-                                                if (selected) colors.cobalt else colors.hairline,
-                                                RoundedCornerShape(7.dp)
-                                            )
-                                            .clickable {
+                                            .heightIn(min = 36.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(chipBg)
+                                            .border(1.dp, chipBorder, RoundedCornerShape(8.dp))
+                                            .clickable(enabled = chipsEnabled) {
                                                 if (!selected) {
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     onSelectMistapWindow(sec)
                                                 }
                                             }
-                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
                                     ) {
                                         Text(
                                             text = "${sec}秒",
-                                            color = if (selected) colors.cobalt else colors.inkSecondary,
+                                            color = chipText,
                                             fontSize = 12.sp,
                                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
                                         )
@@ -391,7 +402,7 @@ private fun SettingSwitchRow(
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = subtitle,
-                color = colors.inkSecondary,
+                color = if (enabled) colors.inkSecondary else colors.inkTertiary,
                 fontSize = 12.sp,
                 lineHeight = 16.sp
             )

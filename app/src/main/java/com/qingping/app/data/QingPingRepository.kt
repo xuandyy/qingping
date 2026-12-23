@@ -11,6 +11,8 @@ import com.qingping.app.model.StatsSummary
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import java.util.concurrent.Executors
 
 class QingPingRepository(context: Context) {
 
@@ -18,6 +20,7 @@ class QingPingRepository(context: Context) {
     val prefs = QingPingPrefs(appContext)
     private val db = QingPingDatabaseHelper(appContext)
     val appResolver = InstalledAppResolver(appContext)
+    private val ioExecutor = Executors.newSingleThreadExecutor()
 
     val ruleConfig: SkipRuleConfig = loadBundledRules()
 
@@ -51,32 +54,36 @@ class QingPingRepository(context: Context) {
         return added
     }
 
-    fun recordBlock(
+    fun recordBlockAsync(
         packageName: String,
         blockType: BlockType,
         ruleLabel: String,
         targetPackage: String? = null,
-        timestampMs: Long = System.currentTimeMillis()
+        timestampMs: Long = System.currentTimeMillis(),
+        onRecorded: (() -> Unit)? = null
     ) {
-        db.insertEvent(
-            BlockEvent(
-                packageName = packageName,
-                blockType = blockType,
-                ruleLabel = ruleLabel,
-                targetPackage = targetPackage,
-                timestampMs = timestampMs
+        ioExecutor.execute {
+            db.insertEvent(
+                BlockEvent(
+                    packageName = packageName,
+                    blockType = blockType,
+                    ruleLabel = ruleLabel,
+                    targetPackage = targetPackage,
+                    timestampMs = timestampMs
+                )
             )
-        )
-        _statsVersion.value = _statsVersion.value + 1L
+            _statsVersion.update { it + 1L }
+            onRecorded?.invoke()
+        }
     }
 
     fun getSummary(nowMs: Long = System.currentTimeMillis()): StatsSummary = db.querySummary(nowMs)
 
-    fun getAppStats(range: StatsRange, nowMs: Long = System.currentTimeMillis()): List<AppBlockStat> =
-        db.queryAppStats(range, nowMs)
-
-    fun getRangeTotals(range: StatsRange, nowMs: Long = System.currentTimeMillis()): Triple<Int, Int, Int> =
-        db.queryRangeTotals(range, nowMs)
+    fun getAppStats(range: StatsRange, nowMs: Long = System.currentTimeMillis()): List<AppBlockStat> {
+        return db.queryAppStats(range, nowMs).map { stat ->
+            stat.copy(appName = appResolver.resolveAppName(stat.packageName))
+        }
+    }
 
     fun getRecentEvents(packageName: String, limit: Int = 20): List<BlockEvent> =
         db.queryRecentEvents(packageName, limit)
@@ -84,7 +91,7 @@ class QingPingRepository(context: Context) {
     fun clearAppStats(packageName: String): Int {
         val deleted = db.deleteAppStats(packageName)
         if (deleted > 0) {
-            _statsVersion.value = _statsVersion.value + 1L
+            _statsVersion.update { it + 1L }
         }
         return deleted
     }
@@ -92,7 +99,7 @@ class QingPingRepository(context: Context) {
     fun clearAllStats(): Int {
         val deleted = db.clearAllStats()
         if (deleted > 0) {
-            _statsVersion.value = _statsVersion.value + 1L
+            _statsVersion.update { it + 1L }
         }
         return deleted
     }

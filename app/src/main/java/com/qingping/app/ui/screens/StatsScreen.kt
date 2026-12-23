@@ -1,6 +1,7 @@
 package com.qingping.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -66,22 +68,23 @@ fun StatsScreen(
 ) {
     val colors = LocalQingPingColors.current
     val haptic = LocalHapticFeedback.current
-    val numberFormat = NumberFormat.getIntegerInstance(Locale.US)
+    val numberFormat = remember { NumberFormat.getIntegerInstance(Locale.US) }
 
     var showClearAllDialog by remember { mutableStateOf(false) }
     var inspectedStat by remember { mutableStateOf<AppBlockStat?>(null) }
+    var pendingClearApp by remember { mutableStateOf<AppBlockStat?>(null) }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvas),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)
     ) {
-        // 顶部标题与清空操作
         item {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -93,36 +96,40 @@ fun StatsScreen(
                     letterSpacing = (-0.5).sp
                 )
                 if (state.summary.totalCount > 0) {
-                    Text(
-                        text = "清空",
-                        color = colors.inkSecondary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
+                    Box(
                         modifier = Modifier
+                            .heightIn(min = 40.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showClearAllDialog = true
                             }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "清空",
+                            color = colors.inkSecondary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
             }
         }
 
-        // 时间分段选择器：今日 / 近7天 / 全部
         item {
             SegmentedSelector(
                 items = StatsRange.entries,
                 selected = state.selectedRange,
                 labelOf = { it.label },
-                onSelect = onSelectRange
+                onSelect = onSelectRange,
+                modifier = Modifier.padding(bottom = 16.dp)
             )
         }
 
-        // 核心汇总数字（大号等宽字体 + 拆分行）
         item {
-            Column(modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)) {
+            Column(modifier = Modifier.padding(top = 2.dp, bottom = 16.dp)) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
                         text = numberFormat.format(state.rangeTotal),
@@ -150,7 +157,6 @@ fun StatsScreen(
             }
         }
 
-        // 按 App 排行列表（每行显示真实 App 图标）
         if (state.appStats.isEmpty()) {
             item {
                 UtilitySurfaceCard {
@@ -176,26 +182,38 @@ fun StatsScreen(
                 }
             }
         } else {
-            item {
-                UtilitySurfaceCard {
-                    state.appStats.forEachIndexed { index, stat ->
-                        val appName = remember(stat.packageName) {
-                            appResolver.resolveAppName(stat.packageName)
+            // 使用真实 LazyColumn 虚拟化列表项，同时保持分组卡片视觉圆角与细分割线
+            itemsIndexed(
+                items = state.appStats,
+                key = { _, stat -> stat.packageName }
+            ) { index, stat ->
+                val isFirst = index == 0
+                val isLast = index == state.appStats.lastIndex
+                val shape = RoundedCornerShape(
+                    topStart = if (isFirst) 14.dp else 0.dp,
+                    topEnd = if (isFirst) 14.dp else 0.dp,
+                    bottomStart = if (isLast) 14.dp else 0.dp,
+                    bottomEnd = if (isLast) 14.dp else 0.dp
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(shape)
+                        .background(colors.surface)
+                        .border(1.dp, colors.hairline, shape)
+                ) {
+                    AppStatRow(
+                        rank = index + 1,
+                        stat = stat,
+                        appResolver = appResolver,
+                        numberFormat = numberFormat,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            inspectedStat = stat
                         }
-                        AppStatRow(
-                            rank = index + 1,
-                            stat = stat,
-                            appName = appName,
-                            appResolver = appResolver,
-                            numberFormat = numberFormat,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                inspectedStat = stat
-                            }
-                        )
-                        if (index < state.appStats.lastIndex) {
-                            HairlineDivider(startIndent = 72.dp)
-                        }
+                    )
+                    if (!isLast) {
+                        HairlineDivider(startIndent = 72.dp)
                     }
                 }
             }
@@ -229,22 +247,46 @@ fun StatsScreen(
         )
     }
 
+    val confirmClearSingle = pendingClearApp
+    if (confirmClearSingle != null) {
+        AlertDialog(
+            onDismissRequest = { pendingClearApp = null },
+            containerColor = colors.surface,
+            titleContentColor = colors.inkPrimary,
+            textContentColor = colors.inkSecondary,
+            title = { Text("清空「${confirmClearSingle.appName}」的记录？", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            text = { Text("仅删除该应用的拦截统计，不影响其他应用。", fontSize = 14.sp) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        val pkg = confirmClearSingle.packageName
+                        pendingClearApp = null
+                        inspectedStat = null
+                        onClearApp(pkg)
+                    }
+                ) {
+                    Text("确认清空", color = colors.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingClearApp = null }) {
+                    Text("取消", color = colors.inkSecondary)
+                }
+            }
+        )
+    }
+
     val currentInspect = inspectedStat
     if (currentInspect != null) {
         AppStatDetailSheet(
             stat = currentInspect,
-            appName = appResolver.resolveAppName(currentInspect.packageName),
             appResolver = appResolver,
             isWhitelisted = currentInspect.packageName in state.config.whitelistPackages,
             loadRecentEvents = loadRecentEvents,
             onDismiss = { inspectedStat = null },
-            onToggleWhitelist = {
-                onToggleWhitelist(currentInspect.packageName)
-            },
-            onClearThisApp = {
-                inspectedStat = null
-                onClearApp(currentInspect.packageName)
-            }
+            onToggleWhitelist = { onToggleWhitelist(currentInspect.packageName) },
+            onRequestClearThisApp = { pendingClearApp = currentInspect }
         )
     }
 }
@@ -253,7 +295,6 @@ fun StatsScreen(
 private fun AppStatRow(
     rank: Int,
     stat: AppBlockStat,
-    appName: String,
     appResolver: InstalledAppResolver,
     numberFormat: NumberFormat,
     onClick: () -> Unit
@@ -277,14 +318,14 @@ private fun AppStatRow(
         Spacer(modifier = Modifier.width(8.dp))
         AppIconBox(
             packageName = stat.packageName,
-            appName = appName,
+            appName = stat.appName,
             appResolver = appResolver,
             size = 38.dp
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = appName,
+                text = stat.appName,
                 color = colors.inkPrimary,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -314,18 +355,17 @@ private fun AppStatRow(
 @Composable
 private fun AppStatDetailSheet(
     stat: AppBlockStat,
-    appName: String,
     appResolver: InstalledAppResolver,
     isWhitelisted: Boolean,
     loadRecentEvents: suspend (String) -> List<BlockEvent>,
     onDismiss: () -> Unit,
     onToggleWhitelist: () -> Unit,
-    onClearThisApp: () -> Unit
+    onRequestClearThisApp: () -> Unit
 ) {
     val colors = LocalQingPingColors.current
     val haptic = LocalHapticFeedback.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var recentEvents by remember(stat.packageName) { mutableStateOf<List<BlockEvent>>(emptyList()) }
+    var recentEvents by remember(stat.packageName) { mutableStateOf<List<BlockEvent>?>(null) }
     val timeFormatter = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA) }
 
     LaunchedEffect(stat.packageName) {
@@ -346,14 +386,14 @@ private fun AppStatDetailSheet(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AppIconBox(
                     packageName = stat.packageName,
-                    appName = appName,
+                    appName = stat.appName,
                     appResolver = appResolver,
                     size = 44.dp
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = appName,
+                        text = stat.appName,
                         color = colors.inkPrimary,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold
@@ -377,6 +417,7 @@ private fun AppStatDetailSheet(
                 Box(
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 44.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(colors.subtleBlock)
                         .clickable {
@@ -396,11 +437,12 @@ private fun AppStatDetailSheet(
                 Box(
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 44.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(colors.subtleBlock)
                         .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onClearThisApp()
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onRequestClearThisApp()
                         }
                         .padding(vertical = 11.dp),
                     contentAlignment = Alignment.Center
@@ -423,44 +465,71 @@ private fun AppStatDetailSheet(
             )
             Spacer(modifier = Modifier.height(8.dp))
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(220.dp)
-            ) {
-                itemsIndexed(recentEvents) { idx, event ->
-                    Row(
+            val loaded = recentEvents
+            when {
+                loaded == null -> {
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 9.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .height(160.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = event.blockType.displayName,
-                                color = colors.inkPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = event.ruleLabel,
-                                color = colors.inkSecondary,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = timeFormatter.format(Date(event.timestampMs)),
-                            color = colors.inkTertiary,
-                            fontSize = 11.sp,
-                            style = TextStyle(fontFeatureSettings = "tnum")
-                        )
+                        Text("正在读取记录…", color = colors.inkSecondary, fontSize = 13.sp)
                     }
-                    if (idx < recentEvents.lastIndex) {
-                        HairlineDivider(startIndent = 0.dp)
+                }
+
+                loaded.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(160.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("暂无拦截明细", color = colors.inkSecondary, fontSize = 13.sp)
+                    }
+                }
+
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp)
+                    ) {
+                        itemsIndexed(loaded, key = { _, e -> e.id }) { idx, event ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 9.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = event.blockType.displayName,
+                                        color = colors.inkPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = event.ruleLabel,
+                                        color = colors.inkSecondary,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = timeFormatter.format(Date(event.timestampMs)),
+                                    color = colors.inkTertiary,
+                                    fontSize = 11.sp,
+                                    style = TextStyle(fontFeatureSettings = "tnum")
+                                )
+                            }
+                            if (idx < loaded.lastIndex) {
+                                HairlineDivider(startIndent = 0.dp)
+                            }
+                        }
                     }
                 }
             }

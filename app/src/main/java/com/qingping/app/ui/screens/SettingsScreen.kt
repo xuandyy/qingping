@@ -1,7 +1,6 @@
 package com.qingping.app.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,7 +26,6 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,7 +55,7 @@ fun SettingsScreen(
     state: MainUiState,
     appResolver: InstalledAppResolver,
     onOpenAccessibility: () -> Unit,
-    onOpenBatteryOptimization: () -> Unit,
+    onOpenBatteryOptimization: (alreadyIgnored: Boolean) -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onOpenAutoStart: () -> Unit,
     onOpenAppDetails: () -> Unit,
@@ -70,11 +69,12 @@ fun SettingsScreen(
 
     var showWhitelistSheet by remember { mutableStateOf(false) }
     var showRestrictedGuide by remember { mutableStateOf(false) }
+    val whitelistNames = state.whitelistPreviewNames
 
-    val whitelistNames = remember(state.config.whitelistPackages) {
-        state.config.whitelistPackages
-            .map { appResolver.resolveAppName(it) }
-            .sorted()
+    val notificationStatusLabel = when {
+        !state.keepAlive.notificationAllowed -> "未授权"
+        !state.config.keepAliveNotificationEnabled -> "已关闭"
+        else -> "已开启"
     }
 
     LazyColumn(
@@ -84,7 +84,6 @@ fun SettingsScreen(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        // 顶部标题与保活说明
         item {
             Column {
                 Text(
@@ -104,7 +103,6 @@ fun SettingsScreen(
             }
         }
 
-        // 4 项保活检查清单（严格对齐，状态清晰）
         item {
             UtilitySurfaceCard {
                 CheckItemRow(
@@ -121,15 +119,15 @@ fun SettingsScreen(
                     subtitle = "避免锁屏或闲置后被系统省电冻结",
                     isReady = state.keepAlive.batteryOptimizationIgnored,
                     statusLabel = if (state.keepAlive.batteryOptimizationIgnored) "已开启" else "未开启",
-                    actionLabel = if (state.keepAlive.batteryOptimizationIgnored) "已就绪" else "去设置",
-                    onAction = onOpenBatteryOptimization
+                    actionLabel = if (state.keepAlive.batteryOptimizationIgnored) "查看" else "去设置",
+                    onAction = { onOpenBatteryOptimization(state.keepAlive.batteryOptimizationIgnored) }
                 )
                 HairlineDivider()
                 CheckItemRow(
                     title = "常驻守护通知",
                     subtitle = "在通知栏保持轻提示，提升后台存活率",
                     isReady = state.keepAlive.notificationReady,
-                    statusLabel = if (state.keepAlive.notificationReady) "已开启" else "未开启",
+                    statusLabel = notificationStatusLabel,
                     actionLabel = if (state.keepAlive.notificationReady) "查看" else "去设置",
                     onAction = onOpenNotificationSettings
                 )
@@ -178,7 +176,6 @@ fun SettingsScreen(
             }
         }
 
-        // 安卓 13+ 受限设置折叠指引
         item {
             UtilitySurfaceCard {
                 Row(
@@ -232,13 +229,15 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.height(6.dp))
                         Box(
                             modifier = Modifier
+                                .heightIn(min = 40.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(colors.cobaltSoft)
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onOpenAppDetails()
                                 }
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = "打开清屏应用详情页",
@@ -252,7 +251,6 @@ fun SettingsScreen(
             }
         }
 
-        // 应用白名单入口
         item {
             Column {
                 SectionLabel("应用白名单")
@@ -306,7 +304,6 @@ fun SettingsScreen(
             }
         }
 
-        // 常驻通知开关与纯离线声明
         item {
             Column {
                 SectionLabel("后台与隐私")
@@ -350,7 +347,7 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            text = "清屏未申请网络权限，所有广告识别与统计数据均保存在本机，不会上传任何信息。",
+                            text = "清屏未申请网络权限且已关闭系统云端自动备份，所有识别与统计数据仅保存在本机。",
                             color = colors.inkSecondary,
                             fontSize = 12.sp,
                             lineHeight = 17.sp
@@ -451,20 +448,29 @@ private fun WhitelistPickerSheet(
     onToggleWhitelist: (String) -> Unit
 ) {
     val colors = LocalQingPingColors.current
+    val haptic = LocalHapticFeedback.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by remember { mutableStateOf("") }
+    var showSystemApps by remember { mutableStateOf(false) }
 
-    val filtered = remember(state.installedApps, query, state.config.whitelistPackages) {
+    // 打开面板时锁定初始白名单排序，避免用户点开关时列表行突然跳走
+    val initialWhitelisted = remember { state.config.whitelistPackages }
+
+    val filtered = remember(state.installedApps, query, showSystemApps, initialWhitelisted) {
         val q = query.trim()
-        val list = if (q.isEmpty()) {
-            state.installedApps
-        } else {
-            state.installedApps.filter {
-                it.appName.contains(q, ignoreCase = true) ||
-                    it.packageName.contains(q, ignoreCase = true)
+        state.installedApps
+            .filter { app ->
+                val visibleByType = showSystemApps || !app.isSystemApp || app.packageName in initialWhitelisted
+                val matchesQuery = q.isEmpty() ||
+                    app.appName.contains(q, ignoreCase = true) ||
+                    app.packageName.contains(q, ignoreCase = true)
+                visibleByType && matchesQuery
             }
-        }
-        list.sortedByDescending { it.packageName in state.config.whitelistPackages }
+            .sortedWith(
+                compareByDescending<com.qingping.app.model.InstalledAppInfo> { it.packageName in initialWhitelisted }
+                    .thenBy { it.isSystemApp }
+                    .thenBy { it.appName.lowercase() }
+            )
     }
 
     ModalBottomSheet(
@@ -478,18 +484,46 @@ private fun WhitelistPickerSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp)
         ) {
-            Text(
-                text = "应用白名单",
-                color = colors.inkPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "开启开关的应用将完全跳过拦截与防误触检测",
-                color = colors.inkSecondary,
-                fontSize = 12.sp
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "应用白名单",
+                        color = colors.inkPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "开启开关的应用将完全跳过拦截与防误触检测",
+                        color = colors.inkSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (showSystemApps) colors.cobaltSoft else colors.subtleBlock)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showSystemApps = !showSystemApps
+                        }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (showSystemApps) "隐藏系统应用" else "显示系统应用",
+                        color = if (showSystemApps) colors.cobalt else colors.inkSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(12.dp))
             OutlinedTextField(
                 value = query,

@@ -8,11 +8,12 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
+import com.qingping.app.model.AppConfig
 import com.qingping.app.model.KeepAliveStatus
 
 object KeepAliveInspector {
 
-    fun inspect(context: Context, autoStartConfirmed: Boolean): KeepAliveStatus {
+    fun inspect(context: Context, config: AppConfig): KeepAliveStatus {
         val accessibilityEnabled = isAccessibilityServiceEnabled(context)
         val accessibilityAlive = QingPingAccessibilityService.isRunning.value
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -25,8 +26,9 @@ object KeepAliveInspector {
             accessibilityServiceAlive = accessibilityAlive,
             batteryOptimizationIgnored = batteryIgnored,
             notificationAllowed = notificationAllowed,
+            keepAliveNotificationEnabled = config.keepAliveNotificationEnabled,
             foregroundServiceRunning = foregroundRunning,
-            autoStartConfirmed = autoStartConfirmed
+            autoStartConfirmed = config.autoStartConfirmed
         )
     }
 
@@ -49,7 +51,10 @@ object KeepAliveInspector {
         return startSafe(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
     }
 
-    fun openBatteryOptimizationSettings(context: Context): Boolean {
+    fun openBatteryOptimizationSettings(context: Context, alreadyIgnored: Boolean = false): Boolean {
+        if (alreadyIgnored) {
+            return startSafe(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
         val direct = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
             data = Uri.parse("package:${context.packageName}")
         }
@@ -120,7 +125,7 @@ object KeepAliveInspector {
             brand.contains("oppo") || brand.contains("oneplus") || brand.contains("realme") ->
                 "OPPO / 一加：设置 → 应用 → 自启动 → 允许「清屏」，并在最近任务点击右上角锁定。"
             brand.contains("vivo") || brand.contains("iqoo") ->
-                "vivo / iQOO：i 管家 → 应用管理 → 权限管理 → 自启动 → 允许「清屏”，电池设为“允许高耗电”。"
+                "vivo / iQOO：i 管家 → 应用管理 → 权限管理 → 自启动 → 允许「清屏」，电池设为“允许高耗电”。"
             else ->
                 "通用安卓：在应用详情页中将电池设为“无限制”，并在系统自启动/后台管理中允许「清屏」运行。"
         }

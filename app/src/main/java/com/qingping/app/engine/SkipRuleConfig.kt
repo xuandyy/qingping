@@ -12,22 +12,23 @@ data class NormalizedTapPoint(
 data class AppSkipRule(
     val packageName: String,
     val appName: String,
-    val viewIds: List<String> = emptyList(),
+    val viewIds: Set<String> = emptySet(),
     val keywords: List<String> = emptyList(),
     val tapPoint: NormalizedTapPoint? = null
 )
 
 data class SkipRuleConfig(
-    val version: Int = 1,
+    val version: Int = 2,
     val globalSkipKeywords: List<String>,
     val excludedSkipPhrases: List<String>,
     val jumpDialogHints: List<String>,
+    val jumpDialogSafeTargetHints: List<String>,
     val jumpDialogCancelLabels: List<String>,
     val defaultSafeBridgePackages: Set<String>,
     val appRulesByPackage: Map<String, AppSkipRule>
 ) {
-    val totalRuleCount: Int
-        get() = appRulesByPackage.size + globalSkipKeywords.size + jumpDialogHints.size
+    val splashRuleCount: Int
+        get() = appRulesByPackage.size + globalSkipKeywords.size
 
     companion object {
         fun fromJson(rawJson: String): SkipRuleConfig {
@@ -51,16 +52,17 @@ data class SkipRuleConfig(
                 appRulesMap[pkg] = AppSkipRule(
                     packageName = pkg,
                     appName = obj.optString("appName", pkg),
-                    viewIds = obj.optJSONArray("viewIds").toStringList(),
+                    viewIds = obj.optJSONArray("viewIds").toStringList().toSet(),
                     keywords = obj.optJSONArray("keywords").toStringList(),
                     tapPoint = tapPoint
                 )
             }
             return SkipRuleConfig(
-                version = root.optInt("version", 1),
+                version = root.optInt("version", 2),
                 globalSkipKeywords = root.optJSONArray("globalSkipKeywords").toStringList(),
                 excludedSkipPhrases = root.optJSONArray("excludedSkipPhrases").toStringList(),
                 jumpDialogHints = root.optJSONArray("jumpDialogHints").toStringList(),
+                jumpDialogSafeTargetHints = root.optJSONArray("jumpDialogSafeTargetHints").toStringList(),
                 jumpDialogCancelLabels = root.optJSONArray("jumpDialogCancelLabels").toStringList(),
                 defaultSafeBridgePackages = root.optJSONArray("defaultSafeBridgePackages")
                     .toStringList()

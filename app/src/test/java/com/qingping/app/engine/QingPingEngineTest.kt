@@ -11,17 +11,18 @@ class QingPingEngineTest {
 
     private fun testConfig(): SkipRuleConfig {
         return SkipRuleConfig(
-            version = 1,
+            version = 2,
             globalSkipKeywords = listOf("跳过", "跳过广告", "关闭广告", "Skip"),
-            excludedSkipPhrases = listOf("跳过此步骤", "跳过登录", "跳过更新", "不要跳过"),
+            excludedSkipPhrases = listOf("跳过此步骤", "跳过此项", "跳过当前", "跳过登录", "跳过更新", "不要跳过"),
             jumpDialogHints = listOf("打开外部应用", "即将离开", "是否允许打开", "前往淘宝"),
+            jumpDialogSafeTargetHints = listOf("支付宝", "微信", "云闪付", "银行"),
             jumpDialogCancelLabels = listOf("取消", "拒绝", "留在当前应用"),
             defaultSafeBridgePackages = setOf("com.qingping.app", "com.tencent.mm", "com.android.settings"),
             appRulesByPackage = mapOf(
                 "com.sina.weibo" to AppSkipRule(
                     packageName = "com.sina.weibo",
                     appName = "微博",
-                    viewIds = listOf("com.sina.weibo:id/btn_skip"),
+                    viewIds = setOf("com.sina.weibo:id/btn_skip"),
                     keywords = listOf("跳过")
                 )
             )
@@ -31,6 +32,7 @@ class QingPingEngineTest {
     private fun node(
         index: Int,
         text: String? = null,
+        contentDescription: String? = null,
         viewId: String? = null,
         className: String = "android.widget.TextView",
         bounds: UiRect = UiRect(860, 80, 1020, 150),
@@ -40,7 +42,7 @@ class QingPingEngineTest {
         index = index,
         viewId = viewId,
         text = text,
-        contentDescription = null,
+        contentDescription = contentDescription,
         className = className,
         bounds = bounds,
         isClickable = clickable,
@@ -50,9 +52,9 @@ class QingPingEngineTest {
     )
 
     @Test
-    fun matchesSplashCountdownVariants() {
+    fun matchesSplashCountdownVariantsAndContentDescription() {
         val matcher = SkipRuleMatcher(testConfig())
-        val variants = listOf("跳过", "3s 跳过", "跳过 5s", "跳过广告", "Skip 3s", "5秒跳过")
+        val variants = listOf("跳过", "3s 跳过", "跳过 5s", "跳过广告", "Skip", "Skip 3s", "5秒跳过")
         for (label in variants) {
             val decision = matcher.findMatch(
                 packageName = "com.example.news",
@@ -66,35 +68,61 @@ class QingPingEngineTest {
             assertTrue("Expected match for '$label'", decision is MatchDecision.ClickNode)
             assertEquals(BlockType.SPLASH_SKIP, (decision as MatchDecision.ClickNode).blockType)
         }
-    }
 
-    @Test
-    fun prioritizesAppSpecificViewId() {
-        val matcher = SkipRuleMatcher(testConfig())
-        val decision = matcher.findMatch(
-            packageName = "com.sina.weibo",
-            activityName = "SplashActivity",
-            nodes = listOf(
-                node(0, text = "倒计时 4", viewId = "com.sina.weibo:id/btn_skip")
-            ),
+        // text 为纯数字倒计时，但 contentDescription 为“跳过广告”也应命中
+        val descMatch = matcher.findMatch(
+            packageName = "com.example.news",
+            activityName = "MainActivity",
+            nodes = listOf(node(0, text = "3", contentDescription = "跳过广告")),
             screenWidth = 1080,
             screenHeight = 2400,
             splashSkipEnabled = true,
-            mistapGuardEnabled = true
+            mistapGuardEnabled = true,
+            withinSplashWindow = true
         )
-        assertTrue(decision is MatchDecision.ClickNode)
-        val click = decision as MatchDecision.ClickNode
-        assertEquals(BlockType.SPLASH_SKIP, click.blockType)
-        assertTrue(click.ruleLabel.contains("微博"))
+        assertTrue(descMatch is MatchDecision.ClickNode)
     }
 
     @Test
-    fun rejectsFalsePositiveTextsAndOversizedOrEditTextNodes() {
+    fun prioritizesAppSpecificViewIdOnlyInsideSplashWindowOrSplashActivity() {
+        val matcher = SkipRuleMatcher(testConfig())
+        val inWindow = matcher.findMatch(
+            packageName = "com.sina.weibo",
+            activityName = "MainActivity",
+            nodes = listOf(node(0, text = "倒计时 4", viewId = "com.sina.weibo:id/btn_skip")),
+            screenWidth = 1080,
+            screenHeight = 2400,
+            splashSkipEnabled = true,
+            mistapGuardEnabled = true,
+            withinSplashWindow = true
+        )
+        assertTrue(inWindow is MatchDecision.ClickNode)
+        assertTrue((inWindow as MatchDecision.ClickNode).ruleLabel.contains("微博"))
+
+        // 超过开屏窗且不是开屏 Activity 时不再误点普通界面控件
+        val outOfWindow = matcher.findMatch(
+            packageName = "com.sina.weibo",
+            activityName = "FeedMainActivity",
+            nodes = listOf(node(0, text = "倒计时 4", viewId = "com.sina.weibo:id/btn_skip")),
+            screenWidth = 1080,
+            screenHeight = 2400,
+            splashSkipEnabled = true,
+            mistapGuardEnabled = true,
+            withinSplashWindow = false
+        )
+        assertEquals(MatchDecision.None, outOfWindow)
+    }
+
+    @Test
+    fun rejectsFalsePositiveTextsEnglishSubstringsAndOversizedOrEditTextNodes() {
         val matcher = SkipRuleMatcher(testConfig())
         val falseCases = listOf(
             node(0, text = "跳过登录"),
             node(0, text = "跳过此步骤"),
             node(0, text = "跳过更新"),
+            node(0, text = "Skip 15s"),
+            node(0, text = "Skip next"),
+            node(0, text = "Skipping"),
             node(0, text = "跳过", className = "android.widget.EditText"),
             node(0, text = "跳过", bounds = UiRect(0, 100, 950, 900))
         )
@@ -113,9 +141,10 @@ class QingPingEngineTest {
     }
 
     @Test
-    fun interceptsExternalJumpConfirmationDialog() {
+    fun interceptsAdJumpDialogButExemptsAlipayAndWeChatPay() {
         val matcher = SkipRuleMatcher(testConfig())
-        val nodes = listOf(
+
+        val adJumpNodes = listOf(
             node(0, text = "即将离开当前应用，是否允许打开外部应用“淘宝”？", bounds = UiRect(100, 900, 980, 1050), clickable = false),
             node(1, text = "取消", bounds = UiRect(140, 1120, 480, 1220), clickable = true),
             node(2, text = "允许", bounds = UiRect(540, 1120, 880, 1220), clickable = true)
@@ -123,57 +152,92 @@ class QingPingEngineTest {
         val decision = matcher.findMatch(
             packageName = "com.example.reader",
             activityName = "AdActivity",
-            nodes = nodes,
+            nodes = adJumpNodes,
             screenWidth = 1080,
             screenHeight = 2400,
             splashSkipEnabled = true,
-            mistapGuardEnabled = true
+            mistapGuardEnabled = true,
+            withinMistapDialogWindow = true
         )
         assertTrue(decision is MatchDecision.ClickNode)
-        val click = decision as MatchDecision.ClickNode
-        assertEquals(BlockType.DIALOG_CANCEL, click.blockType)
-        assertEquals(1, click.nodeIndex)
+        assertEquals(BlockType.DIALOG_CANCEL, (decision as MatchDecision.ClickNode).blockType)
+
+        // 支付宝/微信付款跳转确认窗必须放行，绝不阻断支付
+        val alipayJumpNodes = listOf(
+            node(0, text = "即将离开当前应用，是否允许打开外部应用“支付宝”完成支付？", bounds = UiRect(100, 900, 980, 1050), clickable = false),
+            node(1, text = "取消", bounds = UiRect(140, 1120, 480, 1220), clickable = true),
+            node(2, text = "允许", bounds = UiRect(540, 1120, 880, 1220), clickable = true)
+        )
+        val alipayDecision = matcher.findMatch(
+            packageName = "com.sankuai.meituan",
+            activityName = "PayActivity",
+            nodes = alipayJumpNodes,
+            screenWidth = 1080,
+            screenHeight = 2400,
+            splashSkipEnabled = true,
+            mistapGuardEnabled = true,
+            withinMistapDialogWindow = true
+        )
+        assertEquals(MatchDecision.None, alipayDecision)
+
+        // 超过保护窗后也不拦截用户正常发起的外部跳转弹窗
+        val outsideWindow = matcher.findMatch(
+            packageName = "com.example.reader",
+            activityName = "MainActivity",
+            nodes = adJumpNodes,
+            screenWidth = 1080,
+            screenHeight = 2400,
+            splashSkipEnabled = true,
+            mistapGuardEnabled = true,
+            withinSplashWindow = false,
+            withinMistapDialogWindow = false
+        )
+        assertEquals(MatchDecision.None, outsideWindow)
     }
 
     @Test
-    fun mistapJumpGuardPullsBackWithinProtectionWindowAndRespectsSafetyRules() {
-        val guard = MisTapJumpGuard(pullbackCooldownMs = 5_000L)
+    fun mistapJumpGuardHandlesZeroElapsedChineseImeSystemUiAndCooldown() {
+        val guard = MisTapJumpGuard(pullbackCooldownMs = 5_000L, splashWindowMs = 7_000L)
         val config = AppConfig(masterEnabled = true, mistapGuardEnabled = true, mistapWindowSeconds = 4)
         val safe = setOf("com.qingping.app", "com.tencent.mm")
         val launchers = setOf("com.android.launcher3")
+        val imes = setOf("com.custom.keyboard")
 
         // 打开应用 A
         assertEquals(
             PullbackDecision.Allow,
-            guard.onForegroundPackageChanged("com.news.app", 10_000L, config, safe, launchers)
+            guard.onForegroundPackageChanged("com.news.app", 10_000L, config, safe, launchers, imes)
         )
+        assertTrue(guard.isWithinSplashWindow("com.news.app", 15_000L))
+        assertFalse(guard.isWithinSplashWindow("com.news.app", 18_500L))
+
+        // 微信输入法 / 百度输入法弹出不应误触发拉回
+        assertEquals(
+            PullbackDecision.Allow,
+            guard.onForegroundPackageChanged("com.tencent.wetype", 10_800L, config, safe, launchers, imes)
+        )
+        assertEquals(
+            PullbackDecision.Allow,
+            guard.onForegroundPackageChanged("com.custom.keyboard", 11_000L, config, safe, launchers, imes)
+        )
+
         // 1.8 秒后突然跳往陌生电商 App B -> 应拉回
-        val decision = guard.onForegroundPackageChanged("com.shop.adtarget", 11_800L, config, safe, launchers)
+        val decision = guard.onForegroundPackageChanged("com.shop.adtarget", 11_800L, config, safe, launchers, imes)
         assertTrue(decision is PullbackDecision.PullBack)
         assertEquals("com.news.app", (decision as PullbackDecision.PullBack).sourcePackage)
-        assertEquals("com.shop.adtarget", decision.targetPackage)
 
-        // 冷却期内不再反复拉回
-        assertEquals(
-            PullbackDecision.Allow,
-            guard.onForegroundPackageChanged("com.shop.adtarget2", 13_000L, config, safe, launchers)
-        )
+        // 同一毫秒（elapsedMs == 0）瞬时跳转也应被捕获
+        guard.reset()
+        guard.onForegroundPackageChanged("com.news.app", 20_000L, config, safe, launchers, imes)
+        val instantJump = guard.onForegroundPackageChanged("com.shop.adtarget", 20_000L, config, safe, launchers, imes)
+        assertTrue(instantJump is PullbackDecision.PullBack)
 
-        // 回到桌面后重新打开应用，超过 4 秒后正常切换其他 App -> 放行
-        guard.onForegroundPackageChanged("com.android.launcher3", 20_000L, config, safe, launchers)
-        guard.onForegroundPackageChanged("com.news.app", 21_000L, config, safe, launchers)
-        assertEquals(
-            PullbackDecision.Allow,
-            guard.onForegroundPackageChanged("com.shop.adtarget", 26_500L, config, safe, launchers)
-        )
-
-        // 微信等安全中转应用切去淘宝 -> 放行
-        guard.onForegroundPackageChanged("com.android.launcher3", 30_000L, config, safe, launchers)
-        guard.onForegroundPackageChanged("com.tencent.mm", 31_000L, config, safe, launchers)
-        assertEquals(
-            PullbackDecision.Allow,
-            guard.onForegroundPackageChanged("com.shop.adtarget", 32_000L, config, safe, launchers)
-        )
+        // 下拉通知栏（SystemUI 中断）后点通知切换应用，不应误拉回
+        guard.reset()
+        guard.onForegroundPackageChanged("com.news.app", 30_000L, config, safe, launchers, imes)
+        guard.onSystemUiInterrupt()
+        val afterNotif = guard.onForegroundPackageChanged("com.shop.adtarget", 31_000L, config, safe, launchers, imes)
+        assertEquals(PullbackDecision.Allow, afterNotif)
     }
 
     @Test

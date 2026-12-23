@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -99,6 +100,11 @@ private fun QingPingRoot(viewModel: MainViewModel = viewModel()) {
         }
     }
 
+    // 跳转到外部系统设置页时用 Toast 提示，确保切出清屏后用户依然能看到操作指引
+    fun showExternalGuideToast(message: String) {
+        Toast.makeText(context.applicationContext, message, Toast.LENGTH_LONG).show()
+    }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -107,11 +113,25 @@ private fun QingPingRoot(viewModel: MainViewModel = viewModel()) {
             showFeedback("已开启常驻守护通知")
         } else {
             KeepAliveInspector.openNotificationSettings(context)
-            showFeedback("请在系统通知页中允许「清屏」发送通知")
+            showExternalGuideToast("请在系统通知页中允许「清屏」发送通知")
         }
     }
 
-    // 每次从系统设置页切回清屏，立刻刷新全部保活权限状态
+    fun requestOrOpenNotificationSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            KeepAliveInspector.openNotificationSettings(context)
+            showExternalGuideToast("请在系统通知页中保持「清屏」通知开启")
+        }
+    }
+
+    // 每次从系统设置页切回清屏，立刻刷新全部保活权限与当日统计状态
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -160,7 +180,7 @@ private fun QingPingRoot(viewModel: MainViewModel = viewModel()) {
                     onToggleToast = { showFeedback(viewModel.setToastFeedbackEnabled(it)) },
                     onOpenAccessibility = {
                         KeepAliveInspector.openAccessibilitySettings(context)
-                        showFeedback("请在无障碍列表中开启「清屏」")
+                        showExternalGuideToast("请在无障碍列表中找到并开启「清屏」")
                     },
                     onJumpToKeepAlive = { activeTab = BottomTab.SETTINGS },
                     onJumpToStats = { activeTab = BottomTab.STATS }
@@ -181,44 +201,40 @@ private fun QingPingRoot(viewModel: MainViewModel = viewModel()) {
                     appResolver = viewModel.appResolver,
                     onOpenAccessibility = {
                         KeepAliveInspector.openAccessibilitySettings(context)
-                        showFeedback("请在无障碍列表中找到并开启「清屏」")
+                        showExternalGuideToast("请在无障碍列表中找到并开启「清屏」")
                     },
-                    onOpenBatteryOptimization = {
-                        KeepAliveInspector.openBatteryOptimizationSettings(context)
-                        showFeedback("请允许「清屏」忽略电池优化")
-                    },
-                    onOpenNotificationSettings = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.POST_NOTIFICATIONS
-                            ) != PackageManager.PERMISSION_GRANTED
-                        ) {
-                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    onOpenBatteryOptimization = { alreadyIgnored ->
+                        if (alreadyIgnored) {
+                            showFeedback("已开启忽略电池优化，无需重复设置")
                         } else {
-                            KeepAliveInspector.openNotificationSettings(context)
-                            showFeedback("已跳转系统通知设置")
+                            KeepAliveInspector.openBatteryOptimizationSettings(context, alreadyIgnored = false)
+                            showExternalGuideToast("请允许「清屏」忽略电池优化")
                         }
                     },
+                    onOpenNotificationSettings = { requestOrOpenNotificationSettings() },
                     onOpenAutoStart = {
                         val hitVendor = KeepAliveInspector.openAutoStartSettings(context)
                         if (hitVendor) {
-                            showFeedback("已跳转系统自启动管理，请允许「清屏」")
+                            showExternalGuideToast("已跳转系统自启动管理，请允许「清屏」自启动")
                         } else {
-                            showFeedback("已打开应用详情页，请按页面指引开启自启动与无限制省电")
+                            showExternalGuideToast("已打开应用详情页，请按指引开启自启动与无限制省电")
                         }
                     },
                     onOpenAppDetails = {
                         KeepAliveInspector.openAppDetailsSettings(context)
-                        showFeedback("请点右上角菜单选择「允许受限设置」")
+                        showExternalGuideToast("请点右上角菜单选择「允许受限设置」")
                     },
                     onToggleAutoStartConfirmed = {
                         showFeedback(viewModel.setAutoStartConfirmed(it))
                     },
-                    onToggleKeepAliveNotification = {
-                        showFeedback(viewModel.setKeepAliveNotificationEnabled(it))
+                    onToggleKeepAliveNotification = { enabled ->
+                        val (msg, needsPermission) = viewModel.setKeepAliveNotificationEnabled(enabled)
+                        showFeedback(msg)
+                        if (needsPermission) {
+                            requestOrOpenNotificationSettings()
+                        }
                     },
-                    onLoadInstalledApps = { viewModel.loadInstalledAppsIfNeeded() },
+                    onLoadInstalledApps = { viewModel.loadInstalledApps(forceRefresh = true) },
                     onToggleWhitelist = { pkg -> showFeedback(viewModel.toggleWhitelist(pkg)) }
                 )
             }
@@ -265,14 +281,12 @@ private fun CleanBottomNavBar(
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = tab.label,
-                            color = textColor,
-                            fontSize = 14.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                        )
-                    }
+                    Text(
+                        text = tab.label,
+                        color = textColor,
+                        fontSize = 14.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                    )
                 }
             }
         }

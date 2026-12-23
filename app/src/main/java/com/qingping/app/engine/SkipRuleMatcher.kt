@@ -22,9 +22,15 @@ sealed interface MatchDecision {
 
 class SkipRuleMatcher(private val rules: SkipRuleConfig) {
 
-    // Matches: "跳过", "3s 跳过", "跳过 5s", "跳过(3)", "5秒跳过广告", "Skip 3s"
+    // 精确匹配开屏倒计时/跳过按钮："跳过", "3s 跳过", "跳过 5s", "跳过(3)", "5秒跳过广告", "Skip", "Skip 3s", "3s Skip"
+    // 明确排除 "Skip 15s"（视频快进）、"Skip next"、"Skipping" 等误判
     private val countdownSkipRegex = Regex(
-        pattern = """^(\d{1,2}\s*[sS秒]?\s*[|｜·]?\s*)?(跳过|跳过广告|关闭广告|跳过开屏|skip)(\s*[|｜·]?\s*\(?\d{1,2}\s*[sS秒]?\)?)?$""",
+        pattern = """^([0-9]\s*[sS秒]?\s*[|｜·]?\s*)?(跳过|跳过广告|关闭广告|跳过开屏|\bskip\b)(\s*[|｜·]?\s*\(?[0-9]\s*[sS秒]?\)?)?$""",
+        option = RegexOption.IGNORE_CASE
+    )
+
+    private val splashActivityHintRegex = Regex(
+        pattern = """splash|welcome|launch|startup|advert|adactivity""",
         option = RegexOption.IGNORE_CASE
     )
 
@@ -35,29 +41,37 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
         screenWidth: Int,
         screenHeight: Int,
         splashSkipEnabled: Boolean,
-        mistapGuardEnabled: Boolean
+        mistapGuardEnabled: Boolean,
+        withinSplashWindow: Boolean = true,
+        withinMistapDialogWindow: Boolean = true
     ): MatchDecision {
         if (nodes.isEmpty()) return MatchDecision.None
 
-        // 1. 优先拦截外部跳转确认弹窗（避免误点“允许打开淘宝/拼多多”等）
-        if (mistapGuardEnabled) {
+        // 1. 仅在保护窗内拦截外部跳转确认弹窗，且放行支付宝/微信等安全支付跳转
+        if (mistapGuardEnabled && withinMistapDialogWindow) {
             val dialogMatch = findJumpConfirmationCancel(nodes)
             if (dialogMatch != null) return dialogMatch
         }
 
         if (!splashSkipEnabled) return MatchDecision.None
 
+        val isSplashActivity = !activityName.isNullOrBlank() &&
+            splashActivityHintRegex.containsMatchIn(activityName)
+        if (!withinSplashWindow && !isSplashActivity) {
+            return MatchDecision.None
+        }
+
         val appRule = rules.appRulesByPackage[packageName]
 
-        // 2. 应用专属控件 ID 精确匹配（借鉴 Android-Touch-Helper / SKIP）
+        // 2. 应用专属控件 ID 精确匹配（仅在开屏窗/开屏页内执行，防止误点应用内正常关闭按钮）
         if (appRule != null && appRule.viewIds.isNotEmpty()) {
-            val idSet = appRule.viewIds.toSet()
             val matched = nodes.firstOrNull { node ->
                 node.isVisibleToUser &&
                     node.isEnabled &&
                     node.viewId != null &&
-                    node.viewId in idSet &&
-                    !isExcludedPhrase(node.labelText)
+                    node.viewId in appRule.viewIds &&
+                    node.candidateLabels.none { isExcludedPhrase(it) } &&
+                    isReasonableButtonBounds(node.bounds, screenWidth, screenHeight)
             }
             if (matched != null) {
                 val clickIdx = resolveClickableIndex(nodes, matched.index)
@@ -70,25 +84,22 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
             }
         }
 
-        // 3. 关键词 + 倒计时正则匹配（带防误点尺寸与排除词保护）
-        val keywords = if (appRule != null && appRule.keywords.isNotEmpty()) {
-            (appRule.keywords + rules.globalSkipKeywords).distinct()
-        } else {
-            rules.globalSkipKeywords
-        }
+        // 3. 关键词 + 倒计时正则匹配（同时检查 text 与 contentDescription）
+        val chineseKeywords = (appRule?.keywords.orEmpty() + rules.globalSkipKeywords)
+            .filter { kw -> kw.any { it.code > 127 } }
+            .distinct()
 
-        val keywordCandidate = nodes.firstOrNull { node ->
-            isValidSkipCandidate(node, keywords, screenWidth, screenHeight)
-        }
-        if (keywordCandidate != null) {
-            val clickIdx = resolveClickableIndex(nodes, keywordCandidate.index)
-            val label = keywordCandidate.labelText.take(10).ifEmpty { "跳过" }
-            return MatchDecision.ClickNode(
-                nodeIndex = clickIdx,
-                bounds = nodes[clickIdx].bounds,
-                blockType = BlockType.SPLASH_SKIP,
-                ruleLabel = "关键词匹配 · $label"
-            )
+        for (node in nodes) {
+            val matchedLabel = matchSkipLabel(node, chineseKeywords, screenWidth, screenHeight)
+            if (matchedLabel != null) {
+                val clickIdx = resolveClickableIndex(nodes, node.index)
+                return MatchDecision.ClickNode(
+                    nodeIndex = clickIdx,
+                    bounds = nodes[clickIdx].bounds,
+                    blockType = BlockType.SPLASH_SKIP,
+                    ruleLabel = "关键词匹配 · ${matchedLabel.take(10)}"
+                )
+            }
         }
 
         // 4. 可选的页面坐标兜底（仅当明确配置了活动页提示时触发）
@@ -110,61 +121,80 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
     }
 
     private fun findJumpConfirmationCancel(nodes: List<UiNodeSnapshot>): MatchDecision.ClickNode? {
-        val hasJumpHint = nodes.any { node ->
-            if (!node.isVisibleToUser) return@any false
-            val label = node.labelText
-            label.length in 3..80 && rules.jumpDialogHints.any { hint ->
-                label.contains(hint, ignoreCase = true)
-            }
+        // 弹窗节点树通常较小，过滤正常内容大页面，降低误点搜索栏“取消”的风险
+        if (nodes.size > 48) return null
+
+        val visibleLabels = nodes.asSequence()
+            .filter { it.isVisibleToUser }
+            .flatMap { it.candidateLabels.asSequence() }
+            .filter { it.length in 2..90 }
+            .toList()
+
+        val hasJumpHint = visibleLabels.any { label ->
+            rules.jumpDialogHints.any { hint -> label.contains(hint, ignoreCase = true) }
         }
         if (!hasJumpHint) return null
 
+        // 如果弹窗明确提示前往支付宝/微信/云闪付等安全支付或常用工具，放行不拦截
+        val mentionsSafeTarget = visibleLabels.any { label ->
+            rules.jumpDialogSafeTargetHints.any { safe -> label.contains(safe, ignoreCase = true) }
+        }
+        if (mentionsSafeTarget) return null
+
         val cancelNode = nodes.firstOrNull { node ->
             if (!node.isVisibleToUser || !node.isEnabled) return@firstOrNull false
-            val label = node.labelText
-            if (label.isEmpty() || label.length > 10) return@firstOrNull false
-            rules.jumpDialogCancelLabels.any { cancelLabel ->
-                label.equals(cancelLabel, ignoreCase = true)
+            node.candidateLabels.any { label ->
+                label.length <= 10 && rules.jumpDialogCancelLabels.any { cancelLabel ->
+                    label.equals(cancelLabel, ignoreCase = true)
+                }
             }
         } ?: return null
 
         val clickIdx = resolveClickableIndex(nodes, cancelNode.index)
+        val cancelText = cancelNode.candidateLabels.firstOrNull().orEmpty().ifBlank { "取消" }
         return MatchDecision.ClickNode(
             nodeIndex = clickIdx,
             bounds = nodes[clickIdx].bounds,
             blockType = BlockType.DIALOG_CANCEL,
-            ruleLabel = "跳转弹窗取消 · ${cancelNode.labelText}"
+            ruleLabel = "跳转弹窗取消 · $cancelText"
         )
     }
 
-    private fun isValidSkipCandidate(
+    private fun matchSkipLabel(
         node: UiNodeSnapshot,
-        keywords: List<String>,
+        chineseKeywords: List<String>,
+        screenWidth: Int,
+        screenHeight: Int
+    ): String? {
+        if (!node.isVisibleToUser || !node.isEnabled) return null
+        val cls = node.className.orEmpty()
+        if (cls.contains("EditText", ignoreCase = true)) return null
+        if (!isReasonableButtonBounds(node.bounds, screenWidth, screenHeight)) return null
+
+        for (label in node.candidateLabels) {
+            if (label.isEmpty() || label.length > 12) continue
+            if (isExcludedPhrase(label)) continue
+
+            if (countdownSkipRegex.matches(label)) return label
+
+            val matchedCn = chineseKeywords.any { kw ->
+                label.equals(kw, ignoreCase = true) ||
+                    (label.contains(kw, ignoreCase = true) && label.length <= kw.length + 4)
+            }
+            if (matchedCn) return label
+        }
+        return null
+    }
+
+    private fun isReasonableButtonBounds(
+        bounds: UiRect,
         screenWidth: Int,
         screenHeight: Int
     ): Boolean {
-        if (!node.isVisibleToUser || !node.isEnabled) return false
-        val label = node.labelText
-        if (label.isEmpty() || label.length > 12) return false
-        if (isExcludedPhrase(label)) return false
-
-        // 过滤明显不是跳过按钮的超大控件（例如整屏或宽幅文章卡片）
-        if (screenWidth > 0 && screenHeight > 0 && node.bounds.isNonEmpty) {
-            val tooWide = node.bounds.width > (screenWidth * 0.6f)
-            val tooTall = node.bounds.height > (screenHeight * 0.25f)
-            if (tooWide || tooTall) return false
-        }
-
-        // 忽略输入框，防止误点用户正在输入的“跳过”搜索词
-        val cls = node.className.orEmpty()
-        if (cls.contains("EditText", ignoreCase = true)) return false
-
-        if (countdownSkipRegex.matches(label)) return true
-
-        return keywords.any { kw ->
-            label.equals(kw, ignoreCase = true) ||
-                (label.contains(kw, ignoreCase = true) && label.length <= kw.length + 5)
-        }
+        if (screenWidth <= 0 || screenHeight <= 0 || !bounds.isNonEmpty) return true
+        val tooWide = bounds.width > (screenWidth * 0.58f)
+        val tooTall = bounds.height > (screenHeight * 0.22f)
+        return !tooWide && !tooTall
     }
 
     private fun isExcludedPhrase(label: String): Boolean {

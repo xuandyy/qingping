@@ -28,7 +28,8 @@ data class AppBlockStat(
     val splashCount: Int,
     val mistapCount: Int,
     val totalCount: Int,
-    val lastBlockedAt: Long
+    val lastBlockedAt: Long,
+    val appName: String = packageName
 )
 
 data class StatsSummary(
@@ -61,6 +62,7 @@ data class KeepAliveStatus(
     val accessibilityServiceAlive: Boolean = false,
     val batteryOptimizationIgnored: Boolean = false,
     val notificationAllowed: Boolean = false,
+    val keepAliveNotificationEnabled: Boolean = true,
     val foregroundServiceRunning: Boolean = false,
     val autoStartConfirmed: Boolean = false
 ) {
@@ -68,7 +70,7 @@ data class KeepAliveStatus(
         get() = accessibilityEnabled || accessibilityServiceAlive
 
     val notificationReady: Boolean
-        get() = notificationAllowed
+        get() = notificationAllowed && keepAliveNotificationEnabled
 
     val readyCount: Int
         get() = listOf(

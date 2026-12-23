@@ -25,6 +25,7 @@ class QingPingPrefs(context: Context) {
         )
     }
 
+    @Synchronized
     fun update(transform: (AppConfig) -> AppConfig): AppConfig {
         val updated = transform(_config.value)
         prefs.edit()
