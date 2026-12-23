@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit
 /** Exercise actual Android widgets and semantic clicks; these fixtures are not third-party app tests. */
 @RunWith(AndroidJUnit4::class)
 class SplashWidgetTest {
-    @Test fun androidWidgetsSkipOnlyTheirOwnButtonInThreeAdvertTemplates() {
+    @Test fun androidWidgetsSkipOnlyTheirOwnButtonInFourAdvertTemplates() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val ctx = instrumentation.targetContext
         val matcher = SkipRuleMatcher(SkipRuleConfig.fromJson(ctx.assets.open("skip_rules.json").bufferedReader().use { it.readText() }))
@@ -28,7 +28,8 @@ class SplashWidgetTest {
             val scenes = listOf(
                 Scene("广告", "跳过 5", "摇一摇手机或点击按钮 跳转至详情页或第三方应用"),
                 Scene("互动广告 | 已Wi-Fi预加载", "跳过 3", "翻转手机 跳转至修丽可京东自营旗舰店"),
-                Scene("互动广告", "跳过 2", "转动手机或点击", "跳转详情页或第三方应用")
+                Scene("互动广告", "跳过 2", "转动手机或点击", "跳转详情页或第三方应用"),
+                Scene("推荐广告", "跳过 3", "摇一摇跳转至", "第三方应用或详情页")
             )
             for (scene in scenes) {
                 val clicked = CountDownLatch(1)
@@ -42,8 +43,13 @@ class SplashWidgetTest {
                         frame.addView(v, FrameLayout.LayoutParams(-2, -2, gravity).apply { setMargins(left, top, right, bottom) })
                     }
                     if (scene.link != null) {
-                        label("QQ浏览器", Gravity.LEFT or Gravity.TOP, 20, 110, 0, 0)
-                        label(scene.badge, Gravity.RIGHT or Gravity.TOP, 0, 110, 250, 0)
+                        if (scene.badge == "推荐广告") {
+                            label("反馈", Gravity.LEFT or Gravity.TOP, 20, 110, 0, 0)
+                            label(scene.badge, Gravity.LEFT or Gravity.BOTTOM, 15, 0, 0, 25)
+                        } else {
+                            label("QQ浏览器", Gravity.LEFT or Gravity.TOP, 20, 110, 0, 0)
+                            label(scene.badge, Gravity.RIGHT or Gravity.TOP, 0, 110, 250, 0)
+                        }
                         label(scene.link, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, 0, 0, 180)
                     } else {
                         label(scene.badge, Gravity.LEFT or (if (scene.badge == "广告") Gravity.BOTTOM else Gravity.TOP),

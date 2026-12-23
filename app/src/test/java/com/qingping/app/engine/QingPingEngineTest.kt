@@ -314,6 +314,30 @@ class QingPingEngineTest {
         }
     }
 
+    @Test fun recommendationBadgeSupportsOrderedSplitAfterJumpVerbButFeedbackIsNotEvidence() {
+        val feedback = node(0,text="反馈",bounds=UiRect(48,100,141,185))
+        val skip = node(1,text="跳过 3",bounds=topSkip)
+        val badge = node(2,text="推荐广告",bounds=UiRect(15,1945,152,2010),clickable=false)
+        val first = node(3,text="摇一摇跳转至",bounds=UiRect(275,1190,675,1265),clickable=false)
+        val last = node(4,text="第三方应用或详情页",bounds=UiRect(243,1275,692,1350),clickable=false)
+        val sample = listOf(feedback,skip,badge,first,last)
+        for (good in listOf(sample,sample.take(3)+first.copy(text="摇一摇跳转至 第三方应用或详情页"))) {
+            val d = generic(good) as MatchDecision.ClickNode
+            assertEquals(skip.index,d.nodeIndex)
+            assertTrue(d.semanticOnly)
+            assertFalse(SkipRuleMatcher(testConfig()).hasLaunchAdEvidence(good))
+        }
+        for (bad in listOf(sample.take(2),sample.take(3),sample.take(4),
+            sample.map { if(it.index==2) it.copy(text="推荐广告设置") else it },
+            sample.map { if(it.index==3) it.copy(text="说明：摇一摇跳转至") else it },
+            sample.map { if(it.index==4) it.copy(bounds=UiRect(243,1875,692,1950)) else it },
+            sample.map { if(it.index==4) it.copy(bounds=UiRect(243,1100,692,1175)) else it },
+            sample.map { if(it.index==1) it.copy(text="反馈") else it },
+            sample.map { if(it.index==1) it.copy(text="跳过",isClickable=false) else it })) {
+            assertEquals(MatchDecision.None,generic(bad))
+        }
+    }
+
     @Test fun genericSplashSupportsSplitBadgeAndCountdownOnlyInOneButton() {
         val button = UiRect(28,100,220,185)
         val parts = listOf(node(0,text="互动广告",bounds=UiRect(420,100,550,175),clickable=false),

@@ -9,10 +9,13 @@ internal object SplashAdDisclosure {
     private val header = Regex("""(?:开屏|互动)?广告[|｜·]$preload""", RegexOption.IGNORE_CASE)
     private val preloaded = Regex(preload, RegexOption.IGNORE_CASE)
     private val motion = """(?:摇一摇(?:手机)?|(?:转动|翻转)手机)(?:或点击(?:按钮)?)?"""
-    private val link = """跳转[至到]?(?:详情页(?:或第三方应用)?|第三方应用|[\p{L}0-9·]{1,24}(?:旗舰店|专营店|店铺))"""
-    private val gestureLink = Regex(motion + link)
+    private const val jump = "跳转[至到]?"
+    private val place = """(?:详情页(?:或第三方应用)?|第三方应用(?:或详情页)?|[\p{L}0-9·]{1,24}(?:旗舰店|专营店|店铺))"""
+    private val gestureLink = Regex(motion + jump + place)
     private val gesture = Regex(motion)
-    private val destination = Regex(link)
+    private val gestureWithJump = Regex(motion + jump)
+    private val destination = Regex(jump + place)
+    private val placeOnly = Regex(place)
     private val skip = Regex("""(?:跳过(?:广告)?|Skip)""", RegexOption.IGNORE_CASE)
     private val digit = Regex("""[0-9](?:秒|s)?""", RegexOption.IGNORE_CASE)
     private val countdown = Regex("""(?:(?:跳过(?:广告)?|Skip)[|｜·]?\(?[0-9](?:秒|s)?\)?|[0-9](?:秒|s)?[|｜·]?(?:跳过(?:广告)?|Skip))""", RegexOption.IGNORE_CASE)
@@ -48,10 +51,23 @@ internal object SplashAdDisclosure {
                 kotlin.math.abs(b.bounds.centerY - n.bounds.centerY) < h * .035f &&
                 n.bounds.left >= b.bounds.left && n.bounds.left - b.bounds.right < w * .15f } }
         val low = edges.filterNot(::top)
-        val hasMotion = badges.isNotEmpty() && (low.any { n -> labels(n).any(gestureLink::matches) } ||
-            low.any { g -> labels(g).any(gesture::matches) && low.any { d -> labels(d).any(destination::matches) &&
-                kotlin.math.abs(g.bounds.centerX - d.bounds.centerX) <= w * .23f &&
-                kotlin.math.abs(g.bounds.centerY - d.bounds.centerY) <= h * .09f } })
+        val hasMotionBadge = badges.isNotEmpty() || low.any { n -> labels(n).any { it == "推荐广告" } }
+        fun followedBy(a: UiRect, b: UiRect): Boolean {
+            val followingLine = b.centerY > a.bottom && b.centerY - a.centerY <= h * .09f &&
+                kotlin.math.abs(a.centerX - b.centerX) <= w * .23f
+            val followingWord = b.left >= a.right && b.left - a.right <= w * .10f &&
+                a.centerY in b.top until b.bottom && b.centerY in a.top until a.bottom
+            return followingLine || followingWord
+        }
+        val hasMotion = hasMotionBadge && (low.any { n -> labels(n).any(gestureLink::matches) } ||
+            low.any { g -> labels(g).any { first ->
+                val tail = when {
+                    gesture.matches(first) -> destination
+                    gestureWithJump.matches(first) -> placeOnly
+                    else -> null
+                }
+                tail != null && low.any { d -> followedBy(g.bounds,d.bounds) && labels(d).any(tail::matches) }
+            } })
         if (!hasHeader && !hasMotion) return null
         if (!canSkip || nodes.any { n -> n.isVisibleToUser && n.isEnabled &&
                 n.candidateLabels.any { it in protectedActions } }) return MatchDecision.None
