@@ -221,6 +221,7 @@ class QingPingEngineTest {
             guard.onForegroundPackageChanged("com.custom.keyboard", 11_000L, config, safe, launchers, imes)
         )
 
+        guard.observeAd("com.news.app", 11_100L, evidence = true)
         // 1.8 秒后突然跳往陌生电商 App B -> 应拉回
         val decision = guard.onForegroundPackageChanged("com.shop.adtarget", 11_800L, config, safe, launchers, imes)
         assertTrue(decision is PullbackDecision.PullBack)
@@ -229,6 +230,7 @@ class QingPingEngineTest {
         // 同一毫秒（elapsedMs == 0）瞬时跳转也应被捕获
         guard.reset()
         guard.onForegroundPackageChanged("com.news.app", 20_000L, config, safe, launchers, imes)
+        guard.observeAd("com.news.app", 20_000L, evidence = true)
         val instantJump = guard.onForegroundPackageChanged("com.shop.adtarget", 20_000L, config, safe, launchers, imes)
         assertTrue(instantJump is PullbackDecision.PullBack)
 
@@ -238,6 +240,43 @@ class QingPingEngineTest {
         guard.onSystemUiInterrupt()
         val afterNotif = guard.onForegroundPackageChanged("com.shop.adtarget", 31_000L, config, safe, launchers, imes)
         assertEquals(PullbackDecision.Allow, afterNotif)
+    }
+
+    @Test
+    fun pickingAndReturningWithoutAdEvidenceNeverPullsBack() {
+        val guard = MisTapJumpGuard()
+        val packages = listOf("chat", "system.media", "chat", "system.docs", "chat")
+        for ((i, pkg) in packages.withIndex()) {
+            assertEquals(PullbackDecision.Allow, guard.onForegroundPackageChanged(
+                pkg, 10_000L + i * 200, AppConfig(), emptySet(), emptySet()))
+        }
+    }
+
+    @Test
+    fun qunarCloseRequiresSpecificPackageAdContextAndActiveWindow() {
+        val m = SkipRuleMatcher(testConfig())
+        val nodes = listOf(node(0, text = "关闭 2", bounds = UiRect(800, 1600, 980, 1680)),
+            node(1, text = "广告"), node(2, text = "点击跳转第三方应用"))
+        fun match(pkg: String = "com.Qunar", window: Boolean = true, n: List<UiNodeSnapshot> = nodes) =
+            m.findMatch(pkg, "MainActivity", n, 1080, 2400, true, true, window, false)
+        assertTrue(match() is MatchDecision.ClickNode)
+        assertEquals(MatchDecision.None, match(pkg = "chat"))
+        assertEquals(MatchDecision.None, match(window = false))
+        assertEquals(MatchDecision.None, match(n = nodes.dropLast(1)))
+        assertEquals(MatchDecision.None, match(n = nodes.drop(1)))
+    }
+
+    @Test
+    fun genericUploadSheetNotCancelledAndPermissionIsNotLiveness() {
+        val m = SkipRuleMatcher(testConfig())
+        val nodes = listOf(node(0, text = "是否允许打开相册？"), node(1, text = "取消"))
+        assertEquals(MatchDecision.None, m.findMatch("chat", "ChatActivity", nodes, 1080, 2400, true, true))
+        val permitted = com.qingping.app.model.KeepAliveStatus(accessibilityEnabled = true,
+            notificationAllowed = true, keepAliveNotificationEnabled = true)
+        assertFalse(permitted.accessibilityReady)
+        assertFalse(permitted.notificationReady)
+        assertTrue(permitted.copy(accessibilityServiceAlive = true).accessibilityReady)
+        assertTrue(permitted.copy(foregroundServiceRunning = true).notificationReady)
     }
 
     @Test

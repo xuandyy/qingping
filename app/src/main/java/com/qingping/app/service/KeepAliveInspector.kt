@@ -28,6 +28,7 @@ object KeepAliveInspector {
             notificationAllowed = notificationAllowed,
             keepAliveNotificationEnabled = config.keepAliveNotificationEnabled,
             foregroundServiceRunning = foregroundRunning,
+            lastRecovery = GuardianForegroundService.lastRecovery(context),
             autoStartConfirmed = config.autoStartConfirmed
         )
     }

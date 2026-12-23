@@ -24,6 +24,8 @@ class QingPingRepository(context: Context) {
 
     val ruleConfig: SkipRuleConfig = loadBundledRules()
 
+    private val _writeIssue = MutableStateFlow(false)
+    val writeIssue: StateFlow<Boolean> = _writeIssue.asStateFlow()
     private val _statsVersion = MutableStateFlow(0L)
     val statsVersion: StateFlow<Long> = _statsVersion.asStateFlow()
 
@@ -63,15 +65,23 @@ class QingPingRepository(context: Context) {
         onRecorded: (() -> Unit)? = null
     ) {
         ioExecutor.execute {
-            db.insertEvent(
-                BlockEvent(
+            val rowId = try {
+                db.insertEvent(BlockEvent(
                     packageName = packageName,
                     blockType = blockType,
                     ruleLabel = ruleLabel,
                     targetPackage = targetPackage,
                     timestampMs = timestampMs
-                )
-            )
+                ))
+            } catch (e: android.database.SQLException) {
+                android.util.Log.w("QingPingStats", "Record failed: " + e.javaClass.simpleName)
+                -1L
+            }
+            if (rowId <= 0L) {
+                _writeIssue.value = true
+                return@execute
+            }
+            _writeIssue.value = false
             _statsVersion.update { it + 1L }
             onRecorded?.invoke()
         }

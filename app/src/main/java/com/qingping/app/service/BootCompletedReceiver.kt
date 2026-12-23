@@ -12,7 +12,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
             val appContext = context.applicationContext
             // 仅当用户已开启无障碍服务时才尝试在开机后恢复常驻守护，避免未授权时弹出无意义常驻通知
             if (KeepAliveInspector.isAccessibilityServiceEnabled(appContext)) {
-                GuardianForegroundService.sync(appContext, allowStartNew = true)
+                GuardianForegroundService.sync(appContext, allowStartNew = true, fromBoot = true)
             }
         }
     }

@@ -157,6 +157,9 @@ fun StatsScreen(
             }
         }
 
+        if (state.statsWriteIssue) {
+            item { Text("最近一条记录未能保存，统计可能不完整。请检查本机可用空间。", color = colors.inkSecondary) }
+        }
         if (state.appStats.isEmpty()) {
             item {
                 UtilitySurfaceCard {
@@ -277,7 +280,7 @@ fun StatsScreen(
         )
     }
 
-    val currentInspect = inspectedStat
+    val currentInspect = state.appStats.firstOrNull { it.packageName == inspectedStat?.packageName }
     if (currentInspect != null) {
         AppStatDetailSheet(
             stat = currentInspect,
@@ -368,7 +371,7 @@ private fun AppStatDetailSheet(
     var recentEvents by remember(stat.packageName) { mutableStateOf<List<BlockEvent>?>(null) }
     val timeFormatter = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA) }
 
-    LaunchedEffect(stat.packageName) {
+    LaunchedEffect(stat.packageName, stat.totalCount, stat.lastBlockedAt) {
         recentEvents = loadRecentEvents(stat.packageName)
     }
 

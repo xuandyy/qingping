@@ -34,6 +34,19 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
         option = RegexOption.IGNORE_CASE
     )
 
+    private val closeCountdown = Regex("""^关闭\s*[0-9]\s*(?:秒|[sS])?$""")
+    private fun hasLabel(nodes: List<UiNodeSnapshot>, label: String) = nodes.any {
+        it.isVisibleToUser && it.candidateLabels.any { text -> text == label }
+    }
+
+    fun hasLaunchAdEvidence(nodes: List<UiNodeSnapshot>): Boolean {
+        val marked = hasLabel(nodes, "广告") || hasLabel(nodes, "开屏广告")
+        if (!marked) return false
+        return hasLabel(nodes, "点击跳转第三方应用") || nodes.any { n ->
+            n.isVisibleToUser && n.isEnabled && n.candidateLabels.any { countdownSkipRegex.matches(it) }
+        }
+    }
+
     fun findMatch(
         packageName: String,
         activityName: String?,
@@ -49,7 +62,9 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
 
         // 1. 仅在保护窗内拦截外部跳转确认弹窗，且放行支付宝/微信等安全支付跳转
         if (mistapGuardEnabled && withinMistapDialogWindow) {
-            val dialogMatch = findJumpConfirmationCancel(nodes)
+            val explicitAdActivity = activityName?.let { Regex("""(?:AdActivity|AdvertActivity)$""",
+                RegexOption.IGNORE_CASE).containsMatchIn(it.substringAfterLast('.')) } == true
+            val dialogMatch = findJumpConfirmationCancel(nodes, explicitAdActivity || hasLaunchAdEvidence(nodes))
             if (dialogMatch != null) return dialogMatch
         }
 
@@ -62,6 +77,16 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
         }
 
         val appRule = rules.appRulesByPackage[packageName]
+        if (packageName == "com.Qunar" && withinSplashWindow &&
+            hasLabel(nodes, "广告") && hasLabel(nodes, "点击跳转第三方应用")) {
+            val close = nodes.firstOrNull { n ->
+                n.isVisibleToUser && n.isEnabled && n.bounds.isNonEmpty &&
+                    n.bounds.width < screenWidth * 0.42f && n.bounds.height < screenHeight * 0.15f &&
+                    n.candidateLabels.any { closeCountdown.matches(it) }
+            }
+            if (close != null) return MatchDecision.ClickNode(close.index, close.bounds,
+                BlockType.SPLASH_SKIP, "去哪儿 · 开屏广告关闭倒计时")
+        }
 
         // 2. 应用专属控件 ID 精确匹配（仅在开屏窗/开屏页内执行，防止误点应用内正常关闭按钮）
         if (appRule != null && appRule.viewIds.isNotEmpty()) {
@@ -120,7 +145,7 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
         return MatchDecision.None
     }
 
-    private fun findJumpConfirmationCancel(nodes: List<UiNodeSnapshot>): MatchDecision.ClickNode? {
+    private fun findJumpConfirmationCancel(nodes: List<UiNodeSnapshot>, adContext: Boolean): MatchDecision.ClickNode? {
         // 弹窗节点树通常较小，过滤正常内容大页面，降低误点搜索栏“取消”的风险
         if (nodes.size > 48) return null
 
@@ -134,6 +159,14 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
             rules.jumpDialogHints.any { hint -> label.contains(hint, ignoreCase = true) }
         }
         if (!hasJumpHint) return null
+        // Generic "是否允许打开 + 取消" also appears in legitimate upload/share flows.
+        val namesAdDestination = visibleLabels.any { text ->
+            rules.jumpDialogHints.any { hint ->
+                (hint.startsWith("前往") || hint.startsWith("打开")) &&
+                    hint !in setOf("打开第三方应用", "打开外部应用") && text.contains(hint)
+            }
+        }
+        if (!adContext && !namesAdDestination) return null
 
         // 如果弹窗明确提示前往支付宝/微信/云闪付等安全支付或常用工具，放行不拦截
         val mentionsSafeTarget = visibleLabels.any { label ->

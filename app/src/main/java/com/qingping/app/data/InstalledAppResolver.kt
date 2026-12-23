@@ -110,6 +110,20 @@ class InstalledAppResolver(context: Context) {
         }
     }
 
+    /** Only OS-provided components registered as image/document pickers, not every gallery app. */
+    fun resolveSystemPickers(): Set<android.content.ComponentName> {
+        val intents = mutableListOf(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE))
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            intents += Intent(android.provider.MediaStore.ACTION_PICK_IMAGES).setType("image/*")
+        }
+        return intents.flatMap { intent ->
+            packageManager.queryIntentActivities(intent, PackageManager.MATCH_SYSTEM_ONLY)
+                .mapNotNull { it.activityInfo }.flatMap { info ->
+                    listOfNotNull(info.name, info.targetActivity).map { android.content.ComponentName(info.packageName, it) }
+                }
+        }.toSet()
+    }
+
     fun resolveEnabledImePackages(): Set<String> {
         return try {
             val imm = appContext.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager

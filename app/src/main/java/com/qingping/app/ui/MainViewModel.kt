@@ -29,6 +29,7 @@ data class MainUiState(
     val config: AppConfig = AppConfig(),
     val keepAlive: KeepAliveStatus = KeepAliveStatus(),
     val summary: StatsSummary = StatsSummary(),
+    val statsWriteIssue: Boolean = false,
     val selectedRange: StatsRange = StatsRange.ALL,
     val rangeTotal: Int = 0,
     val rangeSplash: Int = 0,
@@ -76,9 +77,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 Pair(config, range)
             }
 
-            combine(coreFlow, _installed) { (config, range), installed ->
-                Triple(config, range, installed)
-            }.collect { (config, range, installed) ->
+            val serviceStatus = combine(GuardianForegroundService.isRunning, GuardianForegroundService.recoveryChange) { running, change ->
+                running to change
+            }
+            combine(coreFlow, _installed, repo.writeIssue, serviceStatus) { core, installed, issue, _ ->
+                Triple(core, installed, issue)
+            }.collect { (core, installed, writeIssue) ->
+                val (config, range) = core
                 val keepAlive = KeepAliveInspector.inspect(appContext, config)
                 val (summary, stats, whitelistNames) = withContext(Dispatchers.IO) {
                     val now = System.currentTimeMillis()
@@ -102,6 +107,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     config = config,
                     keepAlive = keepAlive,
                     summary = summary,
+                    statsWriteIssue = writeIssue,
                     selectedRange = range,
                     rangeTotal = rangeTotal,
                     rangeSplash = rangeSplash,
@@ -139,7 +145,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setMasterEnabled(enabled: Boolean): String {
         repo.updateConfig { it.copy(masterEnabled = enabled) }
-        GuardianForegroundService.sync(appContext, allowStartNew = false)
+        GuardianForegroundService.sync(appContext, allowStartNew = enabled)
         return if (enabled) "已开启全局守护" else "已暂停全局守护"
     }
 

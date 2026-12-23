@@ -58,6 +58,7 @@ fun GuardScreen(
 
     val isGuarding = state.keepAlive.accessibilityReady && state.config.masterEnabled
     val statusText = when {
+        !state.keepAlive.accessibilityReady && state.keepAlive.accessibilityEnabled -> "已授权，等待系统连接"
         !state.keepAlive.accessibilityReady -> "等待开启无障碍服务"
         !state.config.masterEnabled -> "守护已暂停"
         else -> "守护运行中"
@@ -103,7 +104,7 @@ fun GuardScreen(
             }
         }
 
-        if (!state.keepAlive.accessibilityReady) {
+        if (!state.keepAlive.accessibilityReady && !state.keepAlive.accessibilityEnabled) {
             item {
                 Row(
                     modifier = Modifier

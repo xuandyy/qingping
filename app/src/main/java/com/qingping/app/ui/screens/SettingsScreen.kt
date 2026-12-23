@@ -74,7 +74,8 @@ fun SettingsScreen(
     val notificationStatusLabel = when {
         !state.keepAlive.notificationAllowed -> "未授权"
         !state.config.keepAliveNotificationEnabled -> "已关闭"
-        else -> "已开启"
+        !state.keepAlive.foregroundServiceRunning -> "未运行"
+        else -> "运行中"
     }
 
     LazyColumn(
@@ -109,7 +110,11 @@ fun SettingsScreen(
                     title = "无障碍服务",
                     subtitle = "核心拦截与自动跳过所需权限",
                     isReady = state.keepAlive.accessibilityReady,
-                    statusLabel = if (state.keepAlive.accessibilityReady) "已开启" else "未开启",
+                    statusLabel = when {
+                        state.keepAlive.accessibilityServiceAlive -> "已连接"
+                        state.keepAlive.accessibilityEnabled -> "已授权 · 未连接"
+                        else -> "未授权"
+                    },
                     actionLabel = if (state.keepAlive.accessibilityReady) "查看" else "去设置",
                     onAction = onOpenAccessibility
                 )
@@ -125,7 +130,7 @@ fun SettingsScreen(
                 HairlineDivider()
                 CheckItemRow(
                     title = "常驻守护通知",
-                    subtitle = "在通知栏保持轻提示，提升后台存活率",
+                    subtitle = state.keepAlive.lastRecovery ?: "显示可见的守护通知；不代表无障碍服务已连接",
                     isReady = state.keepAlive.notificationReady,
                     statusLabel = notificationStatusLabel,
                     actionLabel = if (state.keepAlive.notificationReady) "查看" else "去设置",
@@ -134,7 +139,7 @@ fun SettingsScreen(
                 HairlineDivider()
                 CheckItemRow(
                     title = "开机自启动",
-                    subtitle = "重启手机后自动恢复后台守护",
+                    subtitle = "手动确认的厂商设置；不代表系统已恢复服务",
                     isReady = state.keepAlive.autoStartConfirmed,
                     statusLabel = if (state.keepAlive.autoStartConfirmed) "已确认" else "待设置",
                     actionLabel = "去设置",

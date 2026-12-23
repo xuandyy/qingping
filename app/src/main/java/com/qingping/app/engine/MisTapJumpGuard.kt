@@ -24,6 +24,7 @@ class MisTapJumpGuard(
 ) {
     private var currentForegroundPackage: String? = null
     private var currentEnteredAtMs: Long = 0L
+    private var advertisedSource: String? = null
     private var lastPullbackAtMs: Long = Long.MIN_VALUE / 2
 
     @Synchronized
@@ -39,6 +40,7 @@ class MisTapJumpGuard(
 
         // 回到桌面说明用户主动切出，重置来源上下文
         if (newPackage in launcherPackages) {
+            advertisedSource = null
             currentForegroundPackage = null
             currentEnteredAtMs = 0L
             return PullbackDecision.Allow
@@ -59,6 +61,7 @@ class MisTapJumpGuard(
         val canCheckPullback = config.masterEnabled &&
             config.mistapGuardEnabled &&
             previousPkg != null &&
+            advertisedSource == previousPkg &&
             previousEnteredAt > 0L &&
             previousPkg !in safeBridgePackages &&
             previousPkg !in config.whitelistPackages &&
@@ -73,6 +76,7 @@ class MisTapJumpGuard(
                 lastPullbackAtMs = elapsedNowMs
                 // 清空进入时间，避免拉回后立刻再次误判
                 currentEnteredAtMs = 0L
+                advertisedSource = null
                 return PullbackDecision.PullBack(
                     sourcePackage = previousPkg,
                     targetPackage = newPackage,
@@ -81,21 +85,31 @@ class MisTapJumpGuard(
             }
         }
 
+        advertisedSource = null
         currentForegroundPackage = newPackage
         currentEnteredAtMs = elapsedNowMs
         return PullbackDecision.Allow
     }
 
+    // A package switch alone is not evidence of an ad. No text or screen snapshot is retained.
+    @Synchronized
+    fun observeAd(packageName: String, nowMs: Long, evidence: Boolean) {
+        if (currentForegroundPackage == packageName && isWithinSplashWindow(packageName, nowMs)) {
+            advertisedSource = if (evidence) packageName else null
+        }
+    }
+
     /** 系统下拉通知栏或最近任务切换出现时重置误触上下文，避免用户主动点通知被误拉回 */
     @Synchronized
     fun onSystemUiInterrupt() {
+        advertisedSource = null
         currentEnteredAtMs = 0L
     }
 
     @Synchronized
     fun isWithinSplashWindow(packageName: String, elapsedNowMs: Long): Boolean {
-        val fg = currentForegroundPackage ?: return true
-        if (fg != packageName || currentEnteredAtMs <= 0L) return true
+        val fg = currentForegroundPackage ?: return false
+        if (fg != packageName || currentEnteredAtMs <= 0L) return false
         val elapsed = elapsedNowMs - currentEnteredAtMs
         return elapsed in 0L..splashWindowMs
     }
@@ -111,6 +125,7 @@ class MisTapJumpGuard(
 
     @Synchronized
     fun reset() {
+        advertisedSource = null
         currentForegroundPackage = null
         currentEnteredAtMs = 0L
         lastPullbackAtMs = Long.MIN_VALUE / 2

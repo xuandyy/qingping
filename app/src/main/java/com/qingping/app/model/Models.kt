@@ -64,13 +64,14 @@ data class KeepAliveStatus(
     val notificationAllowed: Boolean = false,
     val keepAliveNotificationEnabled: Boolean = true,
     val foregroundServiceRunning: Boolean = false,
+    val lastRecovery: String? = null,
     val autoStartConfirmed: Boolean = false
 ) {
     val accessibilityReady: Boolean
-        get() = accessibilityEnabled || accessibilityServiceAlive
+        get() = accessibilityServiceAlive
 
     val notificationReady: Boolean
-        get() = notificationAllowed && keepAliveNotificationEnabled
+        get() = notificationAllowed && keepAliveNotificationEnabled && foregroundServiceRunning
 
     val readyCount: Int
         get() = listOf(

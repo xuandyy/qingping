@@ -49,7 +49,7 @@ class QingPingDatabaseHelper(context: Context) :
             put("target_package", event.targetPackage)
             put("timestamp_ms", event.timestampMs)
         }
-        return writableDatabase.insert(TABLE_EVENTS, null, values)
+        return writableDatabase.insertOrThrow(TABLE_EVENTS, null, values)
     }
 
     fun querySummary(nowMs: Long = System.currentTimeMillis()): StatsSummary {

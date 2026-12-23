@@ -45,6 +45,8 @@ class QingPingAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastEnvRefreshElapsedMs: Long = 0L
 
+    private var pickerComponents: Set<android.content.ComponentName> = emptySet()
+    private var lastActivityPackage: String? = null
     private var launcherPackages: Set<String> = emptySet()
     private var imePackages: Set<String> = emptySet()
 
@@ -96,7 +98,11 @@ class QingPingAccessibilityService : AccessibilityService() {
 
         val activePkg = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: eventPkg
 
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+        if (activePkg != lastActivityPackage) {
+            currentActivityName = null
+            lastActivityPackage = activePkg
+        }
+        if (eventPkg == activePkg && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val clsName = event.className?.toString()
             if (!clsName.isNullOrBlank() &&
                 !clsName.contains("Toast", ignoreCase = true) &&
@@ -111,6 +117,13 @@ class QingPingAccessibilityService : AccessibilityService() {
         if (activePkg != lastTrackedPackage) {
             mainHandler.removeCallbacks(trailingScanRunnable)
             lastTrackedPackage = activePkg
+        }
+
+        if (isSystemSelection(activePkg)) {
+            // Opening and returning from a system picker is one user action, not two ad launches.
+            mistapJumpGuard.onSystemUiInterrupt()
+            recycleSingleLegacyNode(root)
+            return
         }
 
         // 误触跳转保护检测（单调时钟）
@@ -167,7 +180,7 @@ class QingPingAccessibilityService : AccessibilityService() {
         if (!config.masterEnabled) return
         val root = rootInActiveWindow ?: return
         val activePkg = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: expectedPkg
-        if (activePkg != expectedPkg || shouldSkipScanningPackage(activePkg, config.whitelistPackages)) {
+        if (activePkg != expectedPkg || isSystemSelection(activePkg) || shouldSkipScanningPackage(activePkg, config.whitelistPackages)) {
             recycleSingleLegacyNode(root)
             return
         }
@@ -186,6 +199,7 @@ class QingPingAccessibilityService : AccessibilityService() {
         val snapshotResult = AccessibilityNodeMapper.capture(root)
         try {
             val (screenW, screenH) = getRealScreenSize()
+            mistapJumpGuard.observeAd(pkg, elapsedNow, activeMatcher.hasLaunchAdEvidence(snapshotResult.nodes))
             val decision = activeMatcher.findMatch(
                 packageName = pkg,
                 activityName = currentActivityName,
@@ -295,6 +309,16 @@ class QingPingAccessibilityService : AccessibilityService() {
         val resolver = QingPingApp.from(this).repository.appResolver
         launcherPackages = resolver.resolveLauncherPackages()
         imePackages = resolver.resolveEnabledImePackages()
+        pickerComponents = resolver.resolveSystemPickers()
+    }
+
+    private fun isSystemSelection(pkg: String): Boolean {
+        val cls = currentActivityName
+        // Some OS versions deliver a sheet/content event before its activity name.
+        // Package-only fallback is limited to dedicated platform picker processes verified by PackageManager.
+        return pickerComponents.any { it.packageName == pkg && (it.className == cls ||
+            pkg in setOf("com.android.documentsui", "com.google.android.documentsui",
+                "com.android.providers.media.module", "com.google.android.providers.media.module")) }
     }
 
     private fun getRealScreenSize(): Pair<Int, Int> {
