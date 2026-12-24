@@ -237,6 +237,25 @@ private fun QingPingRoot(viewModel: MainViewModel = viewModel()) {
                     onOpenAccessibility = { openAccessibilityWithGuide() },
                     onTriggerSelfHeal = { viewModel.triggerManualSelfHeal() },
                     onRequestShizukuGrant = { viewModel.requestShizukuAutoGrant() },
+                    onOpenShizukuDownload = {
+                        if (!KeepAliveInspector.openShizukuDownloadPage(context)) {
+                            showFeedback("未找到可用浏览器，请手动访问 shizuku.rikka.app")
+                        }
+                    },
+                    onOpenShizukuReleases = {
+                        if (!KeepAliveInspector.openShizukuReleasesPage(context)) {
+                            showFeedback("未找到可用浏览器，请手动访问 github.com/RikkaApps/Shizuku")
+                        }
+                    },
+                    onOpenShizukuStore = {
+                        if (!KeepAliveInspector.openShizukuInStore(context)) {
+                            showFeedback("未找到可用应用商店或浏览器，请手动访问 shizuku.rikka.app")
+                        }
+                    },
+                    onRefreshStatus = {
+                        viewModel.refreshStatus()
+                        showFeedback("已刷新状态")
+                    },
                     onCopyAdbCommand = { copyAdbCommand() },
                     onOpenBatteryOptimization = { alreadyIgnored ->
                         if (alreadyIgnored) {

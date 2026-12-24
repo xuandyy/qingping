@@ -1,5 +1,6 @@
 package com.qingping.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,13 +20,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -63,6 +71,10 @@ fun SettingsScreen(
     onOpenAccessibility: () -> Unit,
     onTriggerSelfHeal: () -> Unit,
     onRequestShizukuGrant: () -> Unit,
+    onOpenShizukuDownload: () -> Unit = {},
+    onOpenShizukuReleases: () -> Unit = {},
+    onOpenShizukuStore: () -> Unit = {},
+    onRefreshStatus: () -> Unit = {},
     onCopyAdbCommand: () -> Unit,
     onOpenBatteryOptimization: (alreadyIgnored: Boolean) -> Unit,
     onOpenNotificationSettings: () -> Unit,
@@ -205,6 +217,10 @@ fun SettingsScreen(
             AutoReconnectCard(
                 state = state,
                 onRequestShizukuGrant = onRequestShizukuGrant,
+                onOpenShizukuDownload = onOpenShizukuDownload,
+                onOpenShizukuReleases = onOpenShizukuReleases,
+                onOpenShizukuStore = onOpenShizukuStore,
+                onRefreshStatus = onRefreshStatus,
                 onCopyAdbCommand = onCopyAdbCommand,
                 onTriggerSelfHeal = onTriggerSelfHeal
             )
@@ -459,12 +475,17 @@ fun SettingsScreen(
 private fun AutoReconnectCard(
     state: MainUiState,
     onRequestShizukuGrant: () -> Unit,
+    onOpenShizukuDownload: () -> Unit,
+    onOpenShizukuReleases: () -> Unit,
+    onOpenShizukuStore: () -> Unit,
+    onRefreshStatus: () -> Unit,
     onCopyAdbCommand: () -> Unit,
     onTriggerSelfHeal: () -> Unit
 ) {
     val colors = LocalQingPingColors.current
     val haptic = LocalHapticFeedback.current
     val darkTheme = isSystemInDarkTheme()
+    var showShizukuInstallDialog by remember { mutableStateOf(false) }
     val keepAlive = state.keepAlive
     val granted = keepAlive.writeSecureSettingsGranted
     val disconnected = keepAlive.accessibilityEnabled && !keepAlive.accessibilityServiceAlive
@@ -538,25 +559,13 @@ private fun AutoReconnectCard(
                     ShizukuAvailability.READY -> "通过 Shizuku 一键授权"
                     ShizukuAvailability.NEED_PERMISSION -> "向 Shizuku 申请并一键授权"
                     ShizukuAvailability.NOT_RUNNING -> "先打开 Shizuku 启动服务"
-                    ShizukuAvailability.NOT_INSTALLED -> "通过 Shizuku 免电脑授权（未安装）"
+                    ShizukuAvailability.NOT_INSTALLED -> "获取 Shizuku（免电脑授权）"
                 }
                 val isPrimaryCta = keepAlive.shizukuAvailability == ShizukuAvailability.READY ||
                     keepAlive.shizukuAvailability == ShizukuAvailability.NEED_PERMISSION
-                val shizukuBtnBg = when {
-                    isPrimaryCta -> colors.cobalt
-                    keepAlive.shizukuAvailability == ShizukuAvailability.NOT_RUNNING -> colors.cobaltSoft
-                    else -> colors.subtleBlock
-                }
-                val shizukuBtnBorder = when {
-                    isPrimaryCta -> colors.cobalt
-                    keepAlive.shizukuAvailability == ShizukuAvailability.NOT_RUNNING -> colors.cobalt.copy(alpha = 0.25f)
-                    else -> colors.hairline
-                }
-                val shizukuBtnTextColor = when {
-                    isPrimaryCta -> colors.cobaltOnAccent
-                    keepAlive.shizukuAvailability == ShizukuAvailability.NOT_RUNNING -> colors.cobalt
-                    else -> colors.inkSecondary
-                }
+                val shizukuBtnBg = if (isPrimaryCta) colors.cobalt else colors.cobaltSoft
+                val shizukuBtnBorder = if (isPrimaryCta) colors.cobalt else colors.cobalt.copy(alpha = 0.25f)
+                val shizukuBtnTextColor = if (isPrimaryCta) colors.cobaltOnAccent else colors.cobalt
 
                 Box(
                     modifier = Modifier
@@ -567,7 +576,11 @@ private fun AutoReconnectCard(
                         .border(1.dp, shizukuBtnBorder, RoundedCornerShape(8.dp))
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onRequestShizukuGrant()
+                            if (keepAlive.shizukuAvailability == ShizukuAvailability.NOT_INSTALLED) {
+                                showShizukuInstallDialog = true
+                            } else {
+                                onRequestShizukuGrant()
+                            }
                         }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center
@@ -666,6 +679,190 @@ private fun AutoReconnectCard(
             }
         }
     }
+
+    if (showShizukuInstallDialog) {
+        ShizukuInstallGuideDialog(
+            onDismiss = { showShizukuInstallDialog = false },
+            onOpenShizukuDownload = {
+                showShizukuInstallDialog = false
+                onOpenShizukuDownload()
+            },
+            onOpenShizukuStore = {
+                showShizukuInstallDialog = false
+                onOpenShizukuStore()
+            },
+            onOpenShizukuReleases = {
+                showShizukuInstallDialog = false
+                onOpenShizukuReleases()
+            },
+            onRefreshStatus = {
+                showShizukuInstallDialog = false
+                onRefreshStatus()
+            }
+        )
+    }
+}
+
+@Composable
+private fun ShizukuInstallGuideDialog(
+    onDismiss: () -> Unit,
+    onOpenShizukuDownload: () -> Unit,
+    onOpenShizukuStore: () -> Unit,
+    onOpenShizukuReleases: () -> Unit,
+    onRefreshStatus: () -> Unit
+) {
+    val colors = LocalQingPingColors.current
+    val haptic = LocalHapticFeedback.current
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface,
+        titleContentColor = colors.inkPrimary,
+        textContentColor = colors.inkSecondary,
+        title = {
+            Text(
+                text = "安装 Shizuku（免电脑授权）",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "清屏保持零联网权限，不内置第三方安装包。点击下方入口将调起系统浏览器或应用商店，前往 Shizuku 官方渠道安装最新版。",
+                    color = colors.inkSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.subtleBlock)
+                        .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "① 前往官方渠道安装 Shizuku",
+                        color = colors.inkPrimary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp
+                    )
+                    Text(
+                        text = "② 在 Shizuku 中按提示用无线调试启动服务",
+                        color = colors.inkPrimary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp
+                    )
+                    Text(
+                        text = "③ 返回清屏点击「通过 Shizuku 一键授权」（授权一次长期生效，之后关闭或卸载 Shizuku 也不影响自动重连）",
+                        color = colors.inkPrimary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp
+                    )
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Button(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenShizukuDownload()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 42.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.cobalt,
+                        contentColor = colors.cobaltOnAccent
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = "前往 Shizuku 官网下载",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenShizukuStore()
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 38.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, colors.hairline),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = "应用商店查找",
+                            color = colors.inkPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenShizukuReleases()
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 38.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, colors.hairline),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = "GitHub 发布页",
+                            color = colors.inkPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onRefreshStatus()
+                }
+            ) {
+                Text(
+                    text = "已装好，刷新检测",
+                    color = colors.cobalt,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = "取消",
+                    color = colors.inkSecondary
+                )
+            }
+        }
+    )
 }
 
 @Composable

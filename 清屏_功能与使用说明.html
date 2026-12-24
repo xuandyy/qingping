@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light dark" />
-  <title>清屏 v1.0.6 · 功能与使用说明</title>
+  <title>清屏 v1.0.7 · 功能与使用说明</title>
   <style>
     :root {
       --canvas: #F5F7FA;
@@ -1003,14 +1003,14 @@
 <body>
   <nav class="toc-wrap" aria-label="文档快速目录">
     <div class="toc-inner">
-      <span class="toc-brand">清屏 v1.0.6</span>
+      <span class="toc-brand">清屏 v1.0.7</span>
       <a class="toc-link" href="#positioning">产品定位</a>
       <a class="toc-link" href="#dual-layer">双层跳过机制</a>
       <a class="toc-link" href="#reconnect">断连排查与自动重连</a>
       <a class="toc-link" href="#keepalive">保活与受限设置</a>
       <a class="toc-link" href="#privacy">隐私与零联网清单</a>
       <a class="toc-link" href="#faq">FAQ 与能力边界</a>
-      <a class="toc-link" href="#changelog">v1.0.6 更新说明</a>
+      <a class="toc-link" href="#changelog">v1.0.7 更新说明</a>
     </div>
   </nav>
 
@@ -1032,7 +1032,7 @@
           </div>
         </div>
         <div class="meta-tags">
-          <span class="pill cobalt">v1.0.6</span>
+          <span class="pill cobalt">v1.0.7</span>
           <span class="pill green">零联网权限</span>
           <span class="pill">纯本地单文件文档</span>
         </div>
@@ -1138,7 +1138,7 @@
     <!-- 02 断连排查与自动重连 -->
     <section id="reconnect">
       <div class="section-head">
-        <div class="section-kicker">02 / RECONNECT &amp; SELF-HEAL · v1.0.6 重点升级</div>
+        <div class="section-kicker">02 / RECONNECT &amp; SELF-HEAL · v1.0.6–v1.0.7 重点能力</div>
         <h2>划掉后台后无障碍断连：原因排查与自动重连</h2>
         <p class="section-lead">这是安卓无障碍工具最常见的痛点。清屏把原因讲清楚，并提供“普通手动方案”和“进阶一次授权自动重连方案”两种选择。</p>
       </div>
@@ -1172,9 +1172,10 @@
             <h3 style="margin: 0 0 8px; font-size: 16px;">断连自动重连（Shizuku / 电脑 ADB）</h3>
             <p style="margin: 0 0 12px; font-size: 13.5px; color: var(--muted);">在「设置 → 断连自动重连（高级 · 可选）」中，任选下面两种方式之一授予 <code>WRITE_SECURE_SETTINGS</code> 权限即可：</p>
             <ul class="clean-list">
-              <li><strong>方式一 · Shizuku 免电脑一键授权：</strong>在手机上安装并按无线调试步骤启动 <strong>Shizuku</strong>，回到清屏设置页点击<strong>「通过 Shizuku 一键授权」</strong>。授权一次即可长期有效，之后<strong>即使停止或关闭 Shizuku 依然有效</strong>。</li>
+              <li><strong>方式一 · Shizuku 免电脑一键授权：</strong>若手机尚未安装 Shizuku，可直接在「设置 → 断连自动重连」点击<strong>「获取 Shizuku（免电脑授权）」</strong>，通过内置安装引导一键调起系统浏览器前往 Shizuku 官网 / GitHub 发布页，或跳转本地应用商店下载安装最新版；按 Shizuku 无线调试指引启动服务后返回清屏点击<strong>「通过 Shizuku 一键授权」</strong>即可。授权一次长期有效，之后<strong>即使停止、关闭或卸载 Shizuku 也不影响自动重连</strong>。</li>
               <li><strong>方式二 · 电脑 ADB 单次命令：</strong>手机开启 USB 调试并连接电脑，在电脑终端运行下方单条命令。只需执行一次，<strong>拔掉数据线或重启手机后依然保持生效</strong>（卸载重装除外）。</li>
             </ul>
+            <p style="margin: 10px 0 0; font-size: 12.5px; color: var(--muted);">隐私说明：清屏本身<strong>不申请联网权限</strong>（无 <code>INTERNET</code>）、<strong>不申请安装未知应用权限</strong>（无 <code>REQUEST_INSTALL_PACKAGES</code>），也不内置任何第三方安装包；所有安装引导仅调用系统浏览器或本地应用商店打开 Shizuku 官方渠道。</p>
             <div class="cmd-box" aria-label="ADB 授权命令">
               <span class="cmd-code" id="adb-cmd">adb shell pm grant com.qingping.app android.permission.WRITE_SECURE_SETTINGS</span>
               <button class="copy-btn" type="button" data-copy-target="adb-cmd">复制命令</button>
@@ -1436,6 +1437,11 @@
                 <td>不申请 CPU 唤醒锁，避免无谓消耗后台电量。</td>
               </tr>
               <tr>
+                <td><code>REQUEST_INSTALL_PACKAGES</code></td>
+                <td><span class="badge removed">未申请</span></td>
+                <td>不内置第三方安装包，不申请应用内安装未知应用权限；Shizuku 安装引导仅跳转系统浏览器或本地应用商店官方渠道。</td>
+              </tr>
+              <tr>
                 <td><code>ML Kit / DataTransport</code> 后台调度组件</td>
                 <td><span class="badge removed">已移除</span></td>
                 <td>强制移除 <code>TransportBackendDiscovery</code>、<code>JobInfoSchedulerService</code> 与 <code>AlarmManagerSchedulerBroadcastReceiver</code>，彻底消除离线 OCR 依赖库自带的后台遥测任务。</td>
@@ -1529,7 +1535,7 @@
         <details>
           <summary>使用 Shizuku 或 ADB 授权自动重连后，以后必须一直开着 Shizuku 或连着电脑吗？</summary>
           <div class="faq-body">
-            <p>不需要。<code>WRITE_SECURE_SETTINGS</code> 属于系统持久化权限，授权成功一次后就会一直保留在系统中——拔掉电脑数据线、停止或关闭 Shizuku、甚至重启手机后依然有效（只有彻底卸载清屏后重装才需要重新授权）。</p>
+            <p>不需要。<code>WRITE_SECURE_SETTINGS</code> 属于系统持久化权限，授权成功一次后就会一直保留在系统中——拔掉电脑数据线、停止、关闭甚至卸载 Shizuku、重启手机后依然有效（只有彻底卸载清屏后重装才需要重新授权）。</p>
           </div>
         </details>
         <details>
@@ -1557,8 +1563,19 @@
       <div class="card">
         <div class="release-block">
           <div class="release-head">
-            <span class="release-ver">v1.0.6</span>
+            <span class="release-ver">v1.0.7</span>
             <span class="pill cobalt">当前版本</span>
+          </div>
+          <ul class="clean-list">
+            <li><strong>未安装 Shizuku 一键官方安装引导：</strong>在「设置 → 断连自动重连」未检测到 Shizuku 时，按钮改为「获取 Shizuku（免电脑授权）」，点击弹出清晰的安装指引对话框，支持一键调起系统浏览器前往 Shizuku 官网或 GitHub 发布页、在本地应用商店查找，以及安装完成后一键刷新检测。全程不新增任何联网权限（无 <code>INTERNET</code>）与应用内安装权限（无 <code>REQUEST_INSTALL_PACKAGES</code>），不内置第三方安装包。</li>
+            <li><strong>同步更新离线使用说明文档：</strong>补充未安装 Shizuku 的免电脑官方安装引导步骤与零联网/零安装权限边界说明。</li>
+          </ul>
+        </div>
+
+        <div class="release-block">
+          <div class="release-head">
+            <span class="release-ver">v1.0.6</span>
+            <span class="pill">历史版本</span>
           </div>
           <ul class="clean-list">
             <li><strong>无障碍断连提示与自动重连自愈（可选）：</strong>首页新增“已授权但已断连”明确引导卡片；设置页新增「断连自动重连（高级 · 可选）」，支持通过 Shizuku 无线调试免电脑一键授权或电脑 ADB 单次授权 <code>WRITE_SECURE_SETTINGS</code>。仅在开关保持开启且服务断连时触发重连，严格保留其它无障碍服务，绝不越权开启，不新增网络权限。</li>
@@ -1580,7 +1597,7 @@
     </section>
 
     <footer>
-      <span>清屏（<code>com.qingping.app</code>）· v1.0.6 功能与使用说明</span>
+      <span>清屏（<code>com.qingping.app</code>）· v1.0.7 功能与使用说明</span>
       <span>单文件离线文档 · 无外部依赖 · 支持手机/电脑阅读与直接打印</span>
     </footer>
   </main>

@@ -15,6 +15,9 @@ import com.qingping.app.model.KeepAliveStatus
 
 object KeepAliveInspector {
 
+    const val SHIZUKU_DOWNLOAD_URL = "https://shizuku.rikka.app/zh-hans/download/"
+    const val SHIZUKU_RELEASES_URL = "https://github.com/RikkaApps/Shizuku/releases/latest"
+
     fun inspect(context: Context, config: AppConfig): KeepAliveStatus {
         val accessibilityEnabled = isAccessibilityServiceEnabled(context)
         val accessibilityAlive = QingPingAccessibilityService.isRunning.value
@@ -75,6 +78,31 @@ object KeepAliveInspector {
             null
         } ?: return false
         return startSafe(context, launchIntent)
+    }
+
+    fun openShizukuDownloadPage(context: Context): Boolean {
+        return openViewUri(context, SHIZUKU_DOWNLOAD_URL)
+    }
+
+    fun openShizukuReleasesPage(context: Context): Boolean {
+        return openViewUri(context, SHIZUKU_RELEASES_URL)
+    }
+
+    fun openShizukuInStore(context: Context): Boolean {
+        if (openViewUri(context, "market://details?id=${ShizukuGrantHelper.SHIZUKU_PACKAGE}")) {
+            return true
+        }
+        return openShizukuDownloadPage(context)
+    }
+
+    private fun openViewUri(context: Context, uri: String): Boolean {
+        return runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
     }
 
     fun openAccessibilitySettings(context: Context): Boolean {
