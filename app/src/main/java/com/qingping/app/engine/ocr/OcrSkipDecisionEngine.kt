@@ -136,6 +136,7 @@ class OcrSkipDecisionEngine {
         }
 
         // 5. Compute ad evidence (excluding the candidate's own constituent blocks)
+        val hasNormalAppNav = hasNormalAppNavigationUi(normalizedBlocks, context.screenWidth, context.screenHeight)
         val ocrAdDisclosure = hasOcrAdDisclosure(
             normalizedBlocks = normalizedBlocks,
             excludedBlockIds = resolved.constituentBlockIds,
@@ -150,14 +151,27 @@ class OcrSkipDecisionEngine {
         val isBareSingleDigit = candidate.kind == CandidateKind.BARE_COUNTDOWN &&
             BARE_SINGLE_DIGIT_REGEX.matches(candidate.normalizedText.replace(" ", ""))
 
-        if (!hasAdEvidence && !isBareSingleDigit) {
+        val hasStrongShape = shape?.isStrongButtonShape == true
+        val hasSelfPromoCountdownCta = candidate.kind == CandidateKind.SKIP_WITH_COUNTDOWN &&
+            hasStrongShape &&
+            hasExplicitSkipWord(candidate.normalizedText) &&
+            COUNTDOWN_ONE_TO_NINE_REGEX.containsMatchIn(candidate.normalizedText) &&
+            isInSelfPromoCountdownCorner(candidate.bounds, context.screenWidth, context.screenHeight) &&
+            !hasNormalAppNav &&
+            hasBottomSplashPromoCta(
+                normalizedBlocks = normalizedBlocks,
+                excludedBlockIds = resolved.constituentBlockIds,
+                screenHeight = context.screenHeight
+            )
+
+        if (!hasAdEvidence && !isBareSingleDigit && !hasSelfPromoCountdownCta) {
             return OcrMatchDecision.NoAction("missing_ad_evidence")
         }
 
         // 6. Apply strict multi-evidence decision matrix
-        val hasStrongShape = shape?.isStrongButtonShape == true
         var usedDarkOrBlendedSkipFallback = false
         var usedProgressRingPromoCta = false
+        var usedSelfPromoCountdownCta = false
 
         when (candidate.kind) {
             CandidateKind.EXPLICIT_AD_SKIP -> {
@@ -171,13 +185,22 @@ class OcrSkipDecisionEngine {
             }
 
             CandidateKind.SKIP_WITH_COUNTDOWN -> {
-                if (!hasStrongShape) {
+                if (hasStrongShape) {
+                    if (hasSelfPromoCountdownCta) {
+                        usedSelfPromoCountdownCta = true
+                    }
+                } else {
                     val inStrictTopCorner = candidate.bounds.top >= context.screenHeight * TOP_ZONE_MIN_TOP_RATIO &&
                         candidate.bounds.bottom <= context.screenHeight * DARK_PILL_MAX_BOTTOM_RATIO &&
                         (candidate.bounds.left >= context.screenWidth * DARK_PILL_TOP_RIGHT_MIN_LEFT_RATIO ||
                             candidate.bounds.right <= context.screenWidth * DARK_PILL_TOP_LEFT_MAX_RIGHT_RATIO)
-                    val allowedDarkPill = inStrictTopCorner &&
+                    val inStrictBottomRightCorner =
+                        candidate.bounds.top >= context.screenHeight * DARK_PILL_BOTTOM_RIGHT_MIN_TOP_RATIO &&
+                            candidate.bounds.bottom <= context.screenHeight * DARK_PILL_BOTTOM_RIGHT_MAX_BOTTOM_RATIO &&
+                            candidate.bounds.left >= context.screenWidth * DARK_PILL_BOTTOM_RIGHT_MIN_LEFT_RATIO
+                    val allowedDarkPill = (inStrictTopCorner || inStrictBottomRightCorner) &&
                         ocrAdDisclosure &&
+                        !hasNormalAppNav &&
                         hasExplicitSkipWord(candidate.normalizedText)
                     if (!allowedDarkPill) {
                         return OcrMatchDecision.NoAction("missing_button_shape")
@@ -271,7 +294,7 @@ class OcrSkipDecisionEngine {
             if (candidate.hasCountdown) add("countdown")
             if (shape != null && shape.isStrongButtonShape) add("shape:${shape.shapeKind.name.lowercase()}")
             if (shape?.hasProgressRing == true) add("progress_ring")
-            if (usedProgressRingPromoCta) add("splash_promo_cta")
+            if (usedProgressRingPromoCta || usedSelfPromoCountdownCta) add("splash_promo_cta")
             if (usedDarkOrBlendedSkipFallback) add("dark_or_blended_skip_countdown")
             if (ocrAdDisclosure) add("ocr_ad_disclosure")
             if (context.hasAccessibilityAdEvidence) add("a11y_ad_evidence")
@@ -622,9 +645,10 @@ class OcrSkipDecisionEngine {
             return true
         }
 
-        // 2. Motion ad prompt ("摇一摇" / "转动手机" / "翻转手机" / "扭动手机" / "向上滑动") paired with jump/detail/open cue
+        // 2. Motion ad prompt ("摇一摇" / "摇动手机" / "转动手机" / "翻转手机" / "扭动手机" / "向上滑动") paired with jump/detail/open cue
         val motionBlocks = nonAntiAdBlocks.filter { item ->
-            MOTION_AD_CUES.any { cue -> item.compact.contains(cue) }
+            MOTION_AD_CUES.any { cue -> item.compact.contains(cue) } ||
+                SWIPE_UP_OCR_REGEX.containsMatchIn(item.compact)
         }
         if (motionBlocks.isEmpty()) return false
 
@@ -643,7 +667,33 @@ class OcrSkipDecisionEngine {
             }
         }
 
+        // 3. Lower-half "向上滑动" (and OCR water-radical confusables) splash prompt when screen has no normal app navigation UI
+        val hasLowerHalfSwipeUp = motionBlocks.any { item ->
+            SWIPE_UP_OCR_REGEX.containsMatchIn(item.compact) &&
+                item.compact.length <= 16 &&
+                !item.compact.contains("关闭") &&
+                !item.compact.contains("设置") &&
+                item.block.bounds.top >= screenHeight * SWIPE_UP_DISCLOSURE_MIN_TOP_RATIO
+        }
+        if (hasLowerHalfSwipeUp && !hasNormalAppNavigationUi(normalizedBlocks, screenWidth, screenHeight)) {
+            return true
+        }
+
         return false
+    }
+
+    private fun isInSelfPromoCountdownCorner(
+        bounds: OcrRect,
+        screenWidth: Int,
+        screenHeight: Int
+    ): Boolean {
+        val inTopRight = bounds.top >= screenHeight * TOP_ZONE_MIN_TOP_RATIO &&
+            bounds.bottom <= screenHeight * SELF_PROMO_TOP_MAX_BOTTOM_RATIO &&
+            bounds.left >= screenWidth * SELF_PROMO_MIN_LEFT_RATIO
+        val inBottomRight = bounds.top >= screenHeight * SELF_PROMO_BOTTOM_MIN_TOP_RATIO &&
+            bounds.bottom <= screenHeight * SELF_PROMO_BOTTOM_MAX_BOTTOM_RATIO &&
+            bounds.left >= screenWidth * SELF_PROMO_MIN_LEFT_RATIO
+        return inTopRight || inBottomRight
     }
 
     private fun hasExplicitSkipWord(normalizedText: String): Boolean {
@@ -880,6 +930,14 @@ class OcrSkipDecisionEngine {
         private const val DARK_PILL_MAX_BOTTOM_RATIO = 0.22f
         private const val DARK_PILL_TOP_RIGHT_MIN_LEFT_RATIO = 0.65f
         private const val DARK_PILL_TOP_LEFT_MAX_RIGHT_RATIO = 0.35f
+        private const val DARK_PILL_BOTTOM_RIGHT_MIN_TOP_RATIO = 0.78f
+        private const val DARK_PILL_BOTTOM_RIGHT_MAX_BOTTOM_RATIO = 0.97f
+        private const val DARK_PILL_BOTTOM_RIGHT_MIN_LEFT_RATIO = 0.58f
+        private const val SELF_PROMO_MIN_LEFT_RATIO = 0.62f
+        private const val SELF_PROMO_TOP_MAX_BOTTOM_RATIO = 0.22f
+        private const val SELF_PROMO_BOTTOM_MIN_TOP_RATIO = 0.78f
+        private const val SELF_PROMO_BOTTOM_MAX_BOTTOM_RATIO = 0.97f
+        private const val SWIPE_UP_DISCLOSURE_MIN_TOP_RATIO = 0.50f
         private const val BOTTOM_RIGHT_MIN_TOP_RATIO = 0.72f
         private const val BOTTOM_RIGHT_MAX_BOTTOM_RATIO = 0.98f
         private const val BOTTOM_RIGHT_MIN_LEFT_RATIO = 0.55f
@@ -890,12 +948,13 @@ class OcrSkipDecisionEngine {
         private const val BARE_DIGIT_MAX_BOTTOM_RATIO = 0.16f
         private const val BARE_DIGIT_MIN_CONTAINER_WIDTH_RATIO = 0.075f
         private const val BARE_DIGIT_MAX_CONTAINER_WIDTH_RATIO = 0.24f
-        private const val SPLASH_PROMO_CTA_MIN_TOP_RATIO = 0.72f
+        private const val SPLASH_PROMO_CTA_MIN_TOP_RATIO = 0.55f
 
         private const val MERGE_MAX_GAP_RATIO = 0.048f
         private const val COMMERCIAL_OVERLAP_TOLERANCE_RATIO = 0.006f
 
         private val DIGIT_REGEX = Regex("""[0-9]""")
+        private val COUNTDOWN_ONE_TO_NINE_REGEX = Regex("""[1-9]""")
 
         private val EXPLICIT_AD_SKIP_REGEX = Regex(
             pattern = """^([0-9]\s*[sS秒]?\s*[|·]?\s*)?(跳过广告|关闭广告|跳过开屏)(\s*[|·]?\s*\(?[0-9]\s*[sS秒]?\)?)?$""",
@@ -1040,12 +1099,18 @@ class OcrSkipDecisionEngine {
             "跳转译情",
             "跳转精情",
             "跳转第三方应用",
+            "前往详情页面",
+            "前往详情页",
+            "前往详情",
             "已Wi-Fi预加载",
             "Wi-Fi预加载"
         )
 
+        private val SWIPE_UP_OCR_REGEX = Regex("""向上[滑灣湾涓清满溜沿润洞拖移]动""")
+
         private val MOTION_AD_CUES = listOf(
             "摇一摇",
+            "摇动手机",
             "转动手机",
             "翻转手机",
             "扭动手机",
@@ -1054,6 +1119,7 @@ class OcrSkipDecisionEngine {
 
         private val MOTION_DESTINATION_CUES = listOf(
             "跳转",
+            "前往",
             "开启详情",
             "查看详情",
             "详情",
@@ -1066,6 +1132,9 @@ class OcrSkipDecisionEngine {
         )
 
         private val SPLASH_PROMO_CTA_MARKERS = listOf(
+            "立即参与",
+            "立即参加",
+            "马上参与",
             "立即了解",
             "查看详情",
             "了解详情",

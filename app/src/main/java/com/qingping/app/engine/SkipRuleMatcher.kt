@@ -30,6 +30,11 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
         option = RegexOption.IGNORE_CASE
     )
 
+    private val explicitCountdownSkipRegex = Regex(
+        pattern = """^([0-9]\s*[sS秒]?\s*[|｜·]?\s*(跳过|跳过广告|关闭广告|跳过开屏|\bskip\b)|(跳过|跳过广告|关闭广告|跳过开屏|\bskip\b)\s*[|｜·]?\s*\(?[0-9]\s*[sS秒]?\)?)$""",
+        option = RegexOption.IGNORE_CASE
+    )
+
     private val adActivityNames = setOf("AdActivity", "AdvertActivity", "SplashAdActivity", "AdSplashActivity")
     fun isAdActivity(name: String?): Boolean = name?.substringAfterLast('.') in adActivityNames
 
@@ -52,12 +57,40 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
             visibleLabels.any { label ->
                 LAUNCH_AD_STRONG_CUES.any { cue -> label.contains(cue, ignoreCase = true) }
             }
-        if (!hasClassicBadge && !hasRecommendationWithStrongCue) return false
+
+        val inferredHeight = maxOf(nodes.maxOfOrNull { it.bounds.bottom } ?: 0, 1280)
+        val hasLowerHalfSwipeUp = nodes.any { n ->
+            n.isVisibleToUser &&
+                n.bounds.isNonEmpty &&
+                n.bounds.top >= inferredHeight * 0.45f &&
+                n.candidateLabels.any { raw ->
+                    val compact = raw.replace(WHITESPACE_REGEX, "")
+                    !isAntiAdLabel(compact) && compact.contains("向上滑动")
+                }
+        }
+        val hasDirectSplashDestination = visibleLabels.any { label ->
+            LAUNCH_AD_DIRECT_DEST_CUES.any { cue -> label.contains(cue, ignoreCase = true) }
+        }
+        val hasShakePhone = visibleLabels.any { label -> label.contains("摇动手机") }
+        val hasExplicitCountdownSkip = nodes.any { n ->
+            n.isVisibleToUser && n.isEnabled && n.candidateLabels.any {
+                !isExcludedPhrase(it) && explicitCountdownSkipRegex.matches(it.trim())
+            }
+        }
+
+        val hasInteractiveSplashCue = !hasNormalAppNavigationUi(nodes, 0, inferredHeight) && (
+            (hasDirectSplashDestination && (hasShakePhone || hasLowerHalfSwipeUp)) ||
+                (hasLowerHalfSwipeUp && hasExplicitCountdownSkip)
+            )
+
+        if (!hasClassicBadge && !hasRecommendationWithStrongCue && !hasInteractiveSplashCue) return false
 
         return hasRecommendationWithStrongCue ||
+            hasInteractiveSplashCue ||
             visibleLabels.any { label ->
                 LAUNCH_AD_ACTION_CUES.any { cue -> label.contains(cue, ignoreCase = true) }
             } ||
+            hasLowerHalfSwipeUp ||
             nodes.any { n ->
                 n.isVisibleToUser && n.isEnabled && n.candidateLabels.any { countdownSkipRegex.matches(it) }
             }
@@ -107,10 +140,7 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
         screenHeight: Int
     ): Boolean {
         if (nodes.isEmpty()) return false
-        if (packageName == "com.youdao.dict" && nodes.any { n ->
-                n.isVisibleToUser && n.candidateLabels.any { youdaoVip.containsMatchIn(it) }
-            }
-        ) {
+        if (packageName == "com.youdao.dict" && hasUnsafeYoudaoVipLayout(nodes, screenWidth, screenHeight)) {
             return true
         }
         return SplashAdDisclosure.hasUnsafeTemplateConflict(nodes, screenWidth, screenHeight)
@@ -202,6 +232,11 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
             }
         }
 
+        // 3b. 开屏自推广活动页倒计时跳过（仅开屏窗内，要求明确倒计时数字+角落紧凑按钮+开屏推广CTA+无普通导航/受保护UI）
+        if (withinSplashWindow) {
+            findSelfPromoCountdownSkip(nodes, screenWidth, screenHeight)?.let { return it }
+        }
+
         // 4. 可选的页面坐标兜底（仅当明确配置了活动页提示时触发）
         val tapPoint = appRule?.tapPoint
         if (tapPoint != null &&
@@ -221,32 +256,244 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
     }
 
     private val youdaoVip = Regex("""VIP\s*去广告""", RegexOption.IGNORE_CASE)
-    private val youdaoCountdown = Regex("""跳过\s*[0-9]\s*(?:[sS秒])?""")
+    private val youdaoVipLabel = Regex("""^VIP\s*去广告\s*[>›»]?$""", RegexOption.IGNORE_CASE)
+    private val youdaoCountdown = Regex(
+        """^(?:跳过\s*[|｜·]?\s*[0-9]\s*(?:[sS秒])?|[0-9]\s*(?:[sS秒])?\s*[|｜·]?\s*跳过)$"""
+    )
+
+    private fun rectsOverlap(a: UiRect, b: UiRect): Boolean =
+        a.isNonEmpty && b.isNonEmpty && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+
+    private fun isAncestorOrSame(nodes: List<UiNodeSnapshot>, ancestorIdx: Int, nodeIdx: Int): Boolean {
+        var idx = nodeIdx
+        var steps = 0
+        while (idx in nodes.indices && steps < 16) {
+            if (idx == ancestorIdx) return true
+            val parent = nodes[idx].parentIndex
+            if (parent !in nodes.indices || parent == idx) break
+            idx = parent
+            steps++
+        }
+        return false
+    }
+
+    /**
+     * Returns true when Youdao's screen contains a VIP node coupled with or adjacent to a Layer-1
+     * skip/countdown node in the top region (or merged / sharing a clickable parent), so Layer 2 OCR
+     * must not run and risk tapping VIP.
+     *
+     * Returns false when VIP去广告 is alone at top with zero unsafe Layer-1 skip anchors (allowing
+     * Layer 2 OCR to detect a self-drawn bottom-right skip pill while Layer 2's own VIP overlap
+     * veto guards against touching VIP).
+     */
+    private fun hasUnsafeYoudaoVipLayout(nodes: List<UiNodeSnapshot>, w: Int, h: Int): Boolean {
+        val vips = nodes.filter { n ->
+            n.isVisibleToUser && n.candidateLabels.any { youdaoVip.containsMatchIn(it) }
+        }
+        if (vips.isEmpty()) return false
+        val effW = if (w > 0) w else 1080
+        val effH = if (h > 0) h else 2400
+
+        for (n in nodes) {
+            if (!n.isVisibleToUser) continue
+            val hasSkipToken = n.candidateLabels.any { raw ->
+                val trimmed = raw.trim()
+                youdaoCountdown.matches(trimmed) ||
+                    countdownSkipRegex.matches(trimmed) ||
+                    trimmed.contains("跳过") ||
+                    trimmed.contains("skip", ignoreCase = true)
+            }
+            if (!hasSkipToken) continue
+
+            // Merged "跳过 3 VIP去广告" or VIP label on the skip node itself
+            if (n.candidateLabels.any { youdaoVip.containsMatchIn(it) }) return true
+
+            val skipClickIdx = resolveClickableIndex(nodes, n.index)
+            val skipBounds = nodes[skipClickIdx].bounds
+            for (vip in vips) {
+                val vipClickIdx = resolveClickableIndex(nodes, vip.index)
+                if (skipClickIdx == vipClickIdx ||
+                    isAncestorOrSame(nodes, skipClickIdx, vip.index) ||
+                    isAncestorOrSame(nodes, vipClickIdx, n.index)
+                ) {
+                    return true
+                }
+                if (rectsOverlap(n.bounds, vip.bounds) || rectsOverlap(skipBounds, vip.bounds)) {
+                    return true
+                }
+                // Any Layer-1 skip node in the top region alongside a top VIP control stays Layer-1 semantic-only
+                val bothInTop = n.bounds.bottom <= effH * 0.30f && vip.bounds.bottom <= effH * 0.30f
+                if (bothInTop) {
+                    return true
+                }
+                val dx = maxOf(0, maxOf(n.bounds.left - vip.bounds.right, vip.bounds.left - n.bounds.right))
+                val dy = maxOf(0, maxOf(n.bounds.top - vip.bounds.bottom, vip.bounds.top - n.bounds.bottom))
+                if (dx <= effW * 0.25f && dy <= effH * 0.10f) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
 
     private fun findYoudaoSkip(nodes: List<UiNodeSnapshot>, w: Int, h: Int): MatchDecision {
         fun compactTop(b: UiRect) = b.isNonEmpty && b.left >= 0 && b.right <= w && b.top >= 0 &&
             b.bottom <= h * 0.25f && b.width <= w * 0.37f && b.height <= h * 0.10f
+        fun compactBottomRight(b: UiRect) = b.isNonEmpty && b.left >= w * 0.55f && b.right <= w &&
+            b.top >= h * 0.72f && b.bottom <= h * 0.98f && b.width <= w * 0.38f && b.height <= h * 0.10f
         fun beside(left: UiRect, right: UiRect) = left.right <= right.left &&
             right.left - left.right <= w * 0.15f && left.centerY in right.top until right.bottom &&
             right.centerY in left.top until left.bottom
         val vips = nodes.filter { n -> n.isVisibleToUser && compactTop(n.bounds) &&
-            n.candidateLabels.any { youdaoVip.matches(it) } }
-        val skip = nodes.singleOrNull { n -> n.isVisibleToUser && n.isEnabled && compactTop(n.bounds) &&
-            n.candidateLabels.any { youdaoCountdown.matches(it) } &&
-            n.candidateLabels.none { youdaoVip.containsMatchIn(it) || isExcludedPhrase(it) } &&
-            vips.any { beside(n.bounds, it.bounds) } } ?: return MatchDecision.None
+            n.candidateLabels.any { youdaoVipLabel.matches(it.trim()) } }
 
-        // 文字可能位于按钮内，绝不把包含右侧付费按钮的公共容器当点击目标。
-        val target = nodes[resolveClickableIndex(nodes, skip.index)]
-        val b = target.bounds
-        if (!target.isClickable || !target.isVisibleToUser || !target.isEnabled || !compactTop(b) ||
-            target.candidateLabels.any { youdaoVip.containsMatchIn(it) || isExcludedPhrase(it) } ||
-            b.left > skip.bounds.left || b.right < skip.bounds.right ||
-            b.top > skip.bounds.top || b.bottom < skip.bounds.bottom ||
-            vips.none { beside(b, it.bounds) } || vips.any { b.left < it.bounds.right &&
-                it.bounds.left < b.right && b.top < it.bounds.bottom && it.bounds.top < b.bottom })
+        // 1. 顶部并排布局：独立倒计时按钮紧贴 VIP 去广告按钮左侧
+        val topSkip = nodes.singleOrNull { n -> n.isVisibleToUser && n.isEnabled && compactTop(n.bounds) &&
+            n.candidateLabels.any { youdaoCountdown.matches(it.trim()) } &&
+            n.candidateLabels.none { youdaoVip.containsMatchIn(it) || isExcludedPhrase(it) } &&
+            vips.any { beside(n.bounds, it.bounds) } }
+        if (topSkip != null) {
+            // 文字可能位于按钮内，绝不把包含右侧付费按钮的公共容器当点击目标。
+            val target = nodes[resolveClickableIndex(nodes, topSkip.index)]
+            val b = target.bounds
+            if (target.isClickable && target.isVisibleToUser && target.isEnabled && compactTop(b) &&
+                target.candidateLabels.none { youdaoVip.containsMatchIn(it) || isExcludedPhrase(it) } &&
+                b.left <= topSkip.bounds.left && b.right >= topSkip.bounds.right &&
+                b.top <= topSkip.bounds.top && b.bottom >= topSkip.bounds.bottom &&
+                vips.any { beside(b, it.bounds) } && vips.none { rectsOverlap(b, it.bounds) } &&
+                vips.none { resolveClickableIndex(nodes, it.index) == target.index || isAncestorOrSame(nodes, target.index, it.index) }
+            ) {
+                return MatchDecision.ClickNode(target.index, b, BlockType.SPLASH_SKIP, "有道词典 · 开屏跳过倒计时", semanticOnly = true)
+            }
             return MatchDecision.None
+        }
+
+        // 2. 顶部 VIP 去广告 + 右下角独立倒计时跳过（与 VIP 远距分离、绝不共用可点击父容器）
+        if (vips.isEmpty() || hasProtectedAccessibilitySignal(nodes) || hasUnsafeYoudaoVipLayout(nodes, w, h)) {
+            return MatchDecision.None
+        }
+        val bottomSkip = nodes.singleOrNull { n ->
+            n.isVisibleToUser && n.isEnabled && compactBottomRight(n.bounds) &&
+                n.candidateLabels.any { youdaoCountdown.matches(it.trim()) } &&
+                n.candidateLabels.none { youdaoVip.containsMatchIn(it) || isExcludedPhrase(it) }
+        } ?: return MatchDecision.None
+
+        val target = nodes[resolveClickableIndex(nodes, bottomSkip.index)]
+        val b = target.bounds
+        if (!target.isClickable || !target.isVisibleToUser || !target.isEnabled || !compactBottomRight(b) ||
+            target.candidateLabels.any { youdaoVip.containsMatchIn(it) || isExcludedPhrase(it) } ||
+            b.left > bottomSkip.bounds.left || b.right < bottomSkip.bounds.right ||
+            b.top > bottomSkip.bounds.top || b.bottom < bottomSkip.bounds.bottom ||
+            vips.any { rectsOverlap(b, it.bounds) || resolveClickableIndex(nodes, it.index) == target.index || isAncestorOrSame(nodes, target.index, it.index) } ||
+            nodes.any { other ->
+                other.isVisibleToUser && other.isEnabled && other.isClickable &&
+                    other.index != target.index &&
+                    rectsOverlap(other.bounds, b) &&
+                    !isAncestorOrSame(nodes, other.index, target.index)
+            }
+        ) {
+            return MatchDecision.None
+        }
         return MatchDecision.ClickNode(target.index, b, BlockType.SPLASH_SKIP, "有道词典 · 开屏跳过倒计时", semanticOnly = true)
+    }
+
+    private fun findSelfPromoCountdownSkip(
+        nodes: List<UiNodeSnapshot>,
+        screenWidth: Int,
+        screenHeight: Int
+    ): MatchDecision.ClickNode? {
+        if (screenWidth <= 0 || screenHeight <= 0) return null
+        if (hasProtectedAccessibilitySignal(nodes)) return null
+        if (hasNormalAppNavigationUi(nodes, screenWidth, screenHeight)) return null
+
+        val hasPromoCta = nodes.any { n ->
+            n.isVisibleToUser &&
+                n.bounds.isNonEmpty &&
+                n.bounds.top >= screenHeight * 0.45f &&
+                n.candidateLabels.any { raw ->
+                    val compact = raw.replace(WHITESPACE_REGEX, "")
+                    !isAntiAdLabel(compact) &&
+                        SPLASH_PROMO_CTA_CUES.any { cue -> compact.contains(cue) }
+                }
+        }
+        if (!hasPromoCta) return null
+
+        fun isCompactCorner(b: UiRect): Boolean {
+            if (!b.isNonEmpty || b.left < 0 || b.top < 0 || b.right > screenWidth || b.bottom > screenHeight) return false
+            if (b.width > screenWidth * 0.38f || b.height > screenHeight * 0.10f) return false
+            val inTopRight = b.bottom <= screenHeight * 0.28f && b.left >= screenWidth * 0.50f
+            val inTopLeft = b.bottom <= screenHeight * 0.28f && b.right <= screenWidth * 0.45f
+            val inBottomRight = b.top >= screenHeight * 0.72f && b.bottom <= screenHeight * 0.98f && b.left >= screenWidth * 0.55f
+            return inTopRight || inTopLeft || inBottomRight
+        }
+
+        val candidates = mutableSetOf<Int>()
+        for (node in nodes) {
+            if (!node.isVisibleToUser || !node.isEnabled) continue
+            val cls = node.className.orEmpty()
+            if (cls.contains("EditText", ignoreCase = true)) continue
+            if (!isCompactCorner(node.bounds)) continue
+            val matchesExplicitCountdown = node.candidateLabels.any { label ->
+                label.isNotEmpty() &&
+                    label.length <= 12 &&
+                    !isExcludedPhrase(label) &&
+                    explicitCountdownSkipRegex.matches(label.trim())
+            }
+            if (!matchesExplicitCountdown) continue
+
+            val clickIdx = resolveClickableIndex(nodes, node.index)
+            val target = nodes[clickIdx]
+            if (!target.isClickable || !target.isVisibleToUser || !target.isEnabled) continue
+            if (!isCompactCorner(target.bounds)) continue
+            if (target.candidateLabels.any { isExcludedPhrase(it) }) continue
+            candidates.add(clickIdx)
+        }
+
+        val uniqueIdx = candidates.singleOrNull() ?: return null
+        val target = nodes[uniqueIdx]
+        return MatchDecision.ClickNode(
+            nodeIndex = uniqueIdx,
+            bounds = target.bounds,
+            blockType = BlockType.SPLASH_SKIP,
+            ruleLabel = "开屏活动 · 倒计时跳过"
+        )
+    }
+
+    private fun hasNormalAppNavigationUi(
+        nodes: List<UiNodeSnapshot>,
+        screenWidth: Int,
+        screenHeight: Int
+    ): Boolean {
+        val effH = if (screenHeight > 0) screenHeight else maxOf(nodes.maxOfOrNull { it.bounds.bottom } ?: 0, 1280)
+        val effW = if (screenWidth > 0) screenWidth else maxOf(nodes.maxOfOrNull { it.bounds.right } ?: 0, 720)
+        var bottomTabs = 0
+        var totalTabs = 0
+        for (node in nodes) {
+            if (!node.isVisibleToUser) continue
+            for (raw in node.candidateLabels) {
+                val compact = raw.replace(WHITESPACE_REGEX, "")
+                if (compact.isEmpty()) continue
+                if (node.bounds.isNonEmpty && node.bounds.bottom <= effH * 0.40f &&
+                    SEARCH_BAR_CUES.any { cue -> compact.contains(cue, ignoreCase = true) }
+                ) {
+                    return true
+                }
+                if (compact in NORMAL_APP_TAB_LABELS) {
+                    totalTabs++
+                    if (node.bounds.isNonEmpty && node.bounds.top >= effH * 0.88f) {
+                        bottomTabs++
+                    }
+                }
+                if (node.bounds.isNonEmpty &&
+                    node.bounds.bottom <= effH * 0.16f &&
+                    node.bounds.right <= effW * 0.72f &&
+                    compact in TOP_NAV_ACTION_LABELS
+                ) {
+                    return true
+                }
+            }
+        }
+        return bottomTabs >= 2 || totalTabs >= 3
     }
 
     private fun findJumpConfirmationCancel(nodes: List<UiNodeSnapshot>, adContext: Boolean): MatchDecision.ClickNode? {
@@ -454,7 +701,16 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
         private val LAUNCH_AD_STRONG_CUES = listOf(
             "互动跳转",
             "扭动手机",
-            "点击跳转至详情"
+            "摇动手机",
+            "点击跳转至详情",
+            "前往详情页面",
+            "前往详情页"
+        )
+
+        private val LAUNCH_AD_DIRECT_DEST_CUES = listOf(
+            "前往详情页面",
+            "前往详情页",
+            "第三方应用"
         )
 
         private val LAUNCH_AD_ACTION_CUES = listOf(
@@ -462,8 +718,58 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
             "第三方应用",
             "互动跳转",
             "扭动手机",
+            "摇动手机",
             "点击跳转至详情",
-            "跳转详情页"
+            "跳转详情页",
+            "前往详情页面",
+            "前往详情页"
+        )
+
+        private val SPLASH_PROMO_CTA_CUES = listOf(
+            "立即参与",
+            "立即参加",
+            "马上参与",
+            "立即了解",
+            "查看详情",
+            "立即体验",
+            "点击试用",
+            "立即领取",
+            "向上滑动"
+        )
+
+        private val NORMAL_APP_TAB_LABELS = setOf(
+            "首页",
+            "消息",
+            "我的",
+            "发现",
+            "购物车",
+            "分类",
+            "社区",
+            "动态",
+            "关注",
+            "通讯录",
+            "推荐",
+            "视频",
+            "商城",
+            "订单",
+            "设置",
+            "客服"
+        )
+
+        private val TOP_NAV_ACTION_LABELS = setOf(
+            "返回",
+            "搜索",
+            "更多",
+            "筛选",
+            "排序"
+        )
+
+        private val SEARCH_BAR_CUES = listOf(
+            "大家都在搜",
+            "搜一搜",
+            "请输入关键词",
+            "输入搜索",
+            "搜索"
         )
     }
 }

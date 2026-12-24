@@ -63,6 +63,13 @@ data class AppConfig(
     val ocrConsentAccepted: Boolean = false
 )
 
+enum class ShizukuAvailability {
+    NOT_INSTALLED,
+    NOT_RUNNING,
+    NEED_PERMISSION,
+    READY
+}
+
 data class KeepAliveStatus(
     val accessibilityEnabled: Boolean = false,
     val accessibilityServiceAlive: Boolean = false,
@@ -73,7 +80,10 @@ data class KeepAliveStatus(
     val lastRecovery: String? = null,
     val autoStartConfirmed: Boolean = false,
     val ocrSupportedOnDevice: Boolean = false,
-    val ocrScreenshotCapable: Boolean = false
+    val ocrScreenshotCapable: Boolean = false,
+    val writeSecureSettingsGranted: Boolean = false,
+    val shizukuAvailability: ShizukuAvailability = ShizukuAvailability.NOT_INSTALLED,
+    val selfHealInProgress: Boolean = false
 ) {
     val accessibilityReady: Boolean
         get() = accessibilityServiceAlive

@@ -57,6 +57,8 @@ fun GuardScreen(
     onSelectMistapWindow: (Int) -> Unit,
     onToggleToast: (Boolean) -> Unit,
     onOpenAccessibility: () -> Unit,
+    onTriggerSelfHeal: () -> Unit,
+    onOpenSettingsTab: () -> Unit,
     onJumpToKeepAlive: () -> Unit,
     onJumpToStats: () -> Unit
 ) {
@@ -67,10 +69,16 @@ fun GuardScreen(
 
     val isGuarding = state.keepAlive.accessibilityReady && state.config.masterEnabled
     val statusText = when {
-        !state.keepAlive.accessibilityReady && state.keepAlive.accessibilityEnabled -> "已授权，等待系统连接"
-        !state.keepAlive.accessibilityReady -> "等待开启无障碍服务"
-        !state.config.masterEnabled -> "守护已暂停"
-        else -> "守护运行中"
+        !state.keepAlive.accessibilityReady && state.keepAlive.accessibilityEnabled && state.keepAlive.selfHealInProgress ->
+            "正在自动重连无障碍服务…"
+        !state.keepAlive.accessibilityReady && state.keepAlive.accessibilityEnabled ->
+            "无障碍服务已断开连接"
+        !state.keepAlive.accessibilityReady ->
+            "等待开启无障碍服务"
+        !state.config.masterEnabled ->
+            "守护已暂停"
+        else ->
+            "守护运行中"
     }
     val statusDotColor = when {
         isGuarding -> colors.cobalt
@@ -150,6 +158,127 @@ fun GuardScreen(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
                     )
+                }
+            }
+        }
+
+        if (!state.keepAlive.accessibilityReady && state.keepAlive.accessibilityEnabled) {
+            item {
+                val canAutoHeal = state.keepAlive.writeSecureSettingsGranted
+                val healing = state.keepAlive.selfHealInProgress
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.pendingBg)
+                        .border(1.dp, colors.pendingText.copy(alpha = 0.32f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                ) {
+                    Text(
+                        text = "无障碍服务已断开连接",
+                        color = colors.inkPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (canAutoHeal) {
+                            "系统在清理后台后断开了连接，可一键自动重连，或稍候自动恢复。"
+                        } else {
+                            "手动划掉后台后，系统不会自动重连无障碍。请先关闭再重新打开无障碍开关（建议在最近任务中锁定清屏，或在设置页开启免电脑自动重连）。"
+                        },
+                        color = colors.inkPrimary.copy(alpha = 0.82f),
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (canAutoHeal) {
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 38.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (healing) colors.cobalt.copy(alpha = 0.55f) else colors.cobalt)
+                                    .clickable(enabled = !healing) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onTriggerSelfHeal()
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (healing) "重连中…" else "立即自动重连",
+                                    color = colors.cobaltOnAccent,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 38.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.surface)
+                                    .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenAccessibility()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "手动去设置",
+                                    color = colors.inkPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 38.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.cobalt)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenAccessibility()
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "去重开无障碍",
+                                    color = colors.cobaltOnAccent,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 38.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.surface)
+                                    .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenSettingsTab()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "开启自动重连",
+                                    color = colors.cobalt,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

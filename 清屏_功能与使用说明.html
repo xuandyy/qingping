@@ -3,22 +3,35 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>清屏 · 详细功能与使用说明</title>
+  <meta name="color-scheme" content="light dark" />
+  <title>清屏 v1.0.6 · 功能与使用说明</title>
   <style>
     :root {
-      --canvas: #F4F6F9;
+      --canvas: #F5F7FA;
       --surface: #FFFFFF;
-      --subtle: #ECEFF4;
+      --subtle: #EEF2F6;
+      --code-bg: #F1F5F9;
       --hairline: #E2E8F0;
+      --hairline-strong: #CBD5E1;
       --ink: #0F172A;
+      --ink-secondary: #334155;
       --muted: #64748B;
       --tertiary: #94A3B8;
       --cobalt: #1D4ED8;
+      --cobalt-hover: #1E40AF;
       --cobalt-soft: #EFF6FF;
       --cobalt-border: rgba(29, 78, 216, 0.22);
+      --green: #15803D;
+      --green-bg: #DCFCE7;
+      --green-border: rgba(21, 128, 61, 0.24);
       --amber: #B45309;
       --amber-bg: #FEF3C7;
-      --danger: #B91C1C;
+      --amber-border: rgba(180, 83, 9, 0.26);
+      --red: #B91C1C;
+      --red-bg: #FEE2E2;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+      --shadow-md: 0 4px 16px rgba(15, 23, 42, 0.06);
+      --nav-glass: rgba(245, 247, 250, 0.88);
     }
 
     @media (prefers-color-scheme: dark) {
@@ -26,16 +39,28 @@
         --canvas: #0B1120;
         --surface: #111827;
         --subtle: #1E293B;
+        --code-bg: #0F172A;
         --hairline: #1F2937;
+        --hairline-strong: #334155;
         --ink: #F8FAFC;
+        --ink-secondary: #CBD5E1;
         --muted: #94A3B8;
         --tertiary: #64748B;
-        --cobalt: #3B82F6;
+        --cobalt: #60A5FA;
+        --cobalt-hover: #3B82F6;
         --cobalt-soft: #172554;
-        --cobalt-border: rgba(59, 130, 246, 0.35);
+        --cobalt-border: rgba(96, 165, 250, 0.32);
+        --green: #4ADE80;
+        --green-bg: #052E16;
+        --green-border: rgba(74, 222, 128, 0.28);
         --amber: #FBBF24;
         --amber-bg: #451A03;
-        --danger: #F87171;
+        --amber-border: rgba(251, 191, 36, 0.30);
+        --red: #F87171;
+        --red-bg: #450A0A;
+        --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+        --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.36);
+        --nav-glass: rgba(11, 17, 32, 0.88);
       }
     }
 
@@ -45,34 +70,115 @@
 
     html {
       scroll-behavior: smooth;
+      scroll-padding-top: 72px;
     }
 
     body {
       margin: 0;
       background: var(--canvas);
       color: var(--ink);
-      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+        "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
       font-size: 15px;
-      line-height: 1.68;
+      line-height: 1.72;
       -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
     }
 
-    .page {
-      max-width: 920px;
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 0.88em;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: var(--subtle);
+      color: var(--ink);
+      border: 1px solid var(--hairline);
+      word-break: break-word;
+    }
+
+    /* Sticky Top Navigation */
+    .toc-wrap {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: var(--nav-glass);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--hairline);
+    }
+
+    .toc-inner {
+      max-width: 960px;
       margin: 0 auto;
-      padding: 36px 20px 72px;
+      padding: 10px 20px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      overflow-x: auto;
+      scrollbar-width: none;
     }
 
-    /* Header */
-    .masthead {
+    .toc-inner::-webkit-scrollbar {
+      display: none;
+    }
+
+    .toc-brand {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--ink);
+      white-space: nowrap;
+      padding-right: 10px;
+      margin-right: 4px;
+      border-right: 1px solid var(--hairline-strong);
+      flex-shrink: 0;
+    }
+
+    .toc-link {
+      text-decoration: none;
+      color: var(--muted);
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 500;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+    }
+
+    .toc-link:hover,
+    .toc-link:focus-visible {
+      color: var(--cobalt);
+      border-color: var(--cobalt-border);
+      background: var(--cobalt-soft);
+      outline: none;
+    }
+
+    /* Layout */
+    .page {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 28px 20px 80px;
+    }
+
+    /* Masthead / Hero */
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 18px;
+      padding: 28px 28px 24px;
+      box-shadow: var(--shadow-sm);
+      margin-bottom: 30px;
+    }
+
+    .hero-top {
       display: flex;
       flex-wrap: wrap;
-      align-items: flex-end;
+      align-items: center;
       justify-content: space-between;
       gap: 16px;
-      padding-bottom: 24px;
-      border-bottom: 1px solid var(--hairline);
-      margin-bottom: 28px;
+      margin-bottom: 18px;
     }
 
     .brand-row {
@@ -82,28 +188,29 @@
     }
 
     .app-mark {
-      width: 48px;
-      height: 48px;
-      border-radius: 12px;
-      background: var(--cobalt);
+      width: 52px;
+      height: 52px;
+      border-radius: 14px;
+      background: linear-gradient(135deg, #1D4ED8 0%, #2563EB 100%);
       display: flex;
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
+      box-shadow: 0 4px 12px rgba(29, 78, 216, 0.25);
     }
 
-    .brand-title h1 {
+    .hero h1 {
       margin: 0;
-      font-size: 28px;
-      line-height: 1.2;
-      font-weight: 700;
+      font-size: 26px;
+      line-height: 1.25;
+      font-weight: 750;
       letter-spacing: -0.02em;
     }
 
-    .brand-title p {
+    .hero-sub {
       margin: 4px 0 0;
       color: var(--muted);
-      font-size: 13px;
+      font-size: 13.5px;
     }
 
     .meta-tags {
@@ -112,85 +219,118 @@
       gap: 8px;
     }
 
-    .tag {
+    .pill {
       display: inline-flex;
       align-items: center;
+      gap: 5px;
       height: 28px;
       padding: 0 11px;
-      border-radius: 8px;
+      border-radius: 999px;
       font-size: 12px;
       font-weight: 600;
-      background: var(--surface);
+      background: var(--subtle);
       border: 1px solid var(--hairline);
-      color: var(--ink);
+      color: var(--ink-secondary);
       font-variant-numeric: tabular-nums;
     }
 
-    .tag.accent {
+    .pill.cobalt {
       background: var(--cobalt-soft);
       border-color: var(--cobalt-border);
       color: var(--cobalt);
     }
 
-    /* Navigation bar */
-    .toc {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-bottom: 28px;
+    .pill.green {
+      background: var(--green-bg);
+      border-color: var(--green-border);
+      color: var(--green);
     }
 
-    .toc a {
-      text-decoration: none;
-      color: var(--muted);
-      background: var(--surface);
+    .hero-specs {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      padding-top: 18px;
+      border-top: 1px solid var(--hairline);
+    }
+
+    .spec-item {
+      background: var(--canvas);
       border: 1px solid var(--hairline);
-      padding: 7px 13px;
-      border-radius: 9px;
-      font-size: 13px;
-      font-weight: 500;
-      transition: border-color 0.15s ease, color 0.15s ease;
+      border-radius: 12px;
+      padding: 12px 14px;
     }
 
-    .toc a:hover {
-      color: var(--cobalt);
-      border-color: var(--cobalt);
+    .spec-label {
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-bottom: 3px;
     }
 
-    /* Sections & Cards */
+    .spec-value {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .spec-note {
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    /* Section Headers */
     section {
-      margin-bottom: 32px;
+      margin-bottom: 36px;
     }
 
     .section-head {
-      margin-bottom: 12px;
+      margin-bottom: 14px;
     }
 
     .section-kicker {
-      font-size: 12px;
-      font-weight: 600;
+      font-size: 11.5px;
+      font-weight: 700;
       color: var(--cobalt);
-      letter-spacing: 0.04em;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
       font-variant-numeric: tabular-nums;
     }
 
     .section-head h2 {
       margin: 2px 0 0;
-      font-size: 20px;
+      font-size: 21px;
       line-height: 1.3;
       font-weight: 700;
-      letter-spacing: -0.01em;
+      letter-spacing: -0.015em;
     }
 
+    .section-lead {
+      margin: 6px 0 0;
+      color: var(--muted);
+      font-size: 13.5px;
+    }
+
+    /* Cards & Grids */
     .card {
       background: var(--surface);
       border: 1px solid var(--hairline);
       border-radius: 14px;
+      box-shadow: var(--shadow-sm);
       overflow: hidden;
     }
 
     .card-pad {
       padding: 20px 22px;
+    }
+
+    .card + .card,
+    .card + .callout,
+    .callout + .card,
+    .grid-2 + .card,
+    .grid-2 + .callout {
+      margin-top: 14px;
     }
 
     .grid-2 {
@@ -199,41 +339,110 @@
       gap: 14px;
     }
 
-    @media (max-width: 700px) {
-      .grid-2 {
-        grid-template-columns: 1fr;
-      }
-    }
-
-    .feature-box {
+    .layer-card {
       background: var(--surface);
       border: 1px solid var(--hairline);
       border-radius: 14px;
-      padding: 18px 20px;
+      padding: 20px 22px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
     }
 
-    .feature-box h3 {
+    .layer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+
+    .layer-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 9px;
+      border-radius: 7px;
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+
+    .layer-badge.l1 {
+      background: var(--cobalt-soft);
+      color: var(--cobalt);
+      border: 1px solid var(--cobalt-border);
+    }
+
+    .layer-badge.l2 {
+      background: var(--green-bg);
+      color: var(--green);
+      border: 1px solid var(--green-border);
+    }
+
+    .layer-card h3 {
       margin: 0 0 8px;
-      font-size: 16px;
-      font-weight: 650;
-      color: var(--ink);
+      font-size: 16.5px;
+      font-weight: 700;
+      line-height: 1.35;
     }
 
-    .feature-box p {
-      margin: 0 0 10px;
-      color: var(--muted);
+    .layer-card p {
+      margin: 0 0 12px;
       font-size: 13.5px;
+      color: var(--muted);
     }
 
-    .feature-box ul {
+    .clean-list {
       margin: 0;
       padding-left: 18px;
-      color: var(--ink);
       font-size: 13.5px;
+      color: var(--ink-secondary);
     }
 
-    .feature-box li + li {
-      margin-top: 5px;
+    .clean-list li + li {
+      margin-top: 6px;
+    }
+
+    .clean-list strong {
+      color: var(--ink);
+    }
+
+    /* Visual Flow Diagram */
+    .flow-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      padding: 16px 18px;
+      background: var(--subtle);
+      border-top: 1px solid var(--hairline);
+    }
+
+    .flow-step {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 10px;
+      padding: 11px 12px;
+      position: relative;
+    }
+
+    .flow-num {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--cobalt);
+      font-variant-numeric: tabular-nums;
+      margin-bottom: 3px;
+    }
+
+    .flow-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 3px;
+    }
+
+    .flow-desc {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.5;
     }
 
     /* Callouts */
@@ -243,6 +452,7 @@
       font-size: 13.5px;
       border: 1px solid var(--hairline);
       background: var(--surface);
+      color: var(--ink-secondary);
     }
 
     .callout.info {
@@ -252,24 +462,26 @@
 
     .callout.warn {
       background: var(--amber-bg);
-      border-color: rgba(180, 83, 9, 0.25);
+      border-color: var(--amber-border);
+    }
+
+    .callout.good {
+      background: var(--green-bg);
+      border-color: var(--green-border);
     }
 
     .callout-title {
       font-weight: 700;
       margin-bottom: 4px;
+      font-size: 14px;
       color: var(--ink);
     }
 
-    .callout.warn .callout-title {
-      color: var(--amber);
-    }
+    .callout.info .callout-title { color: var(--cobalt); }
+    .callout.warn .callout-title { color: var(--amber); }
+    .callout.good .callout-title { color: var(--green); }
 
-    .callout.info .callout-title {
-      color: var(--cobalt);
-    }
-
-    /* Steps */
+    /* Numbered Steps */
     .step-list {
       list-style: none;
       margin: 0;
@@ -287,10 +499,11 @@
     }
 
     .step-num {
-      width: 26px;
-      height: 26px;
-      border-radius: 8px;
+      width: 28px;
+      height: 28px;
+      border-radius: 9px;
       background: var(--cobalt-soft);
+      border: 1px solid var(--cobalt-border);
       color: var(--cobalt);
       font-weight: 700;
       font-size: 13px;
@@ -306,6 +519,7 @@
       margin: 0 0 4px;
       font-size: 15px;
       font-weight: 650;
+      color: var(--ink);
     }
 
     .step-body p {
@@ -314,7 +528,59 @@
       font-size: 13.5px;
     }
 
-    /* Brand tabs */
+    /* Command Block + Copy Button */
+    .cmd-box {
+      margin-top: 10px;
+      background: var(--code-bg);
+      border: 1px solid var(--hairline-strong);
+      border-radius: 10px;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .cmd-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: var(--ink);
+      word-break: break-all;
+      flex: 1 1 260px;
+      user-select: all;
+    }
+
+    .copy-btn {
+      appearance: none;
+      border: 1px solid var(--cobalt-border);
+      background: var(--surface);
+      color: var(--cobalt);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 7px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .copy-btn:hover {
+      background: var(--cobalt);
+      color: #FFFFFF;
+      border-color: var(--cobalt);
+    }
+
+    .copy-btn.copied {
+      background: var(--green-bg);
+      color: var(--green);
+      border-color: var(--green-border);
+    }
+
+    /* Brand Tabs */
     .tab-bar {
       display: flex;
       flex-wrap: wrap;
@@ -346,7 +612,8 @@
       background: var(--surface);
       color: var(--cobalt);
       border-color: var(--hairline);
-      font-weight: 600;
+      font-weight: 650;
+      box-shadow: var(--shadow-sm);
     }
 
     .tab-panel {
@@ -362,10 +629,15 @@
       margin: 0;
       padding-left: 20px;
       font-size: 14px;
+      color: var(--ink-secondary);
     }
 
     .tab-panel li + li {
       margin-top: 8px;
+    }
+
+    .tab-panel strong {
+      color: var(--ink);
     }
 
     .path-code {
@@ -384,16 +656,22 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 14px 20px;
+      gap: 10px;
+      padding: 13px 20px;
       border-bottom: 1px solid var(--hairline);
       background: var(--subtle);
       font-size: 13px;
+      font-weight: 600;
     }
 
     .checklist-score {
       font-weight: 700;
       color: var(--cobalt);
       font-variant-numeric: tabular-nums;
+    }
+
+    .checklist-score.complete {
+      color: var(--green);
     }
 
     .check-row {
@@ -403,6 +681,11 @@
       padding: 13px 20px;
       cursor: pointer;
       user-select: none;
+      transition: background-color 0.12s ease;
+    }
+
+    .check-row:hover {
+      background: var(--canvas);
     }
 
     .check-row + .check-row {
@@ -415,16 +698,19 @@
       height: 17px;
       accent-color: var(--cobalt);
       cursor: pointer;
+      flex-shrink: 0;
     }
 
-    .check-row .check-title {
+    .check-title {
       font-weight: 600;
       font-size: 14px;
+      color: var(--ink);
     }
 
-    .check-row .check-desc {
+    .check-desc {
       font-size: 12.5px;
       color: var(--muted);
+      margin-top: 2px;
     }
 
     .check-row.done .check-title {
@@ -432,7 +718,12 @@
       text-decoration: line-through;
     }
 
-    /* Table */
+    /* Tables */
+    .table-scroll {
+      width: 100%;
+      overflow-x: auto;
+    }
+
     table {
       width: 100%;
       border-collapse: collapse;
@@ -448,36 +739,54 @@
 
     th {
       background: var(--subtle);
-      font-size: 12.5px;
-      font-weight: 600;
+      font-size: 12px;
+      font-weight: 700;
       color: var(--muted);
+      white-space: nowrap;
+    }
+
+    td {
+      color: var(--ink-secondary);
+    }
+
+    td strong {
+      color: var(--ink);
     }
 
     tr:last-child td {
       border-bottom: none;
     }
 
-    .badge-ok {
+    .badge {
       display: inline-block;
       padding: 2px 8px;
       border-radius: 6px;
-      font-size: 12px;
-      font-weight: 600;
+      font-size: 11.5px;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+
+    .badge.ok {
       background: var(--cobalt-soft);
       color: var(--cobalt);
     }
 
-    .badge-limit {
-      display: inline-block;
-      padding: 2px 8px;
-      border-radius: 6px;
-      font-size: 12px;
-      font-weight: 600;
+    .badge.opt {
+      background: var(--green-bg);
+      color: var(--green);
+    }
+
+    .badge.limit {
       background: var(--amber-bg);
       color: var(--amber);
     }
 
-    /* FAQ */
+    .badge.removed {
+      background: var(--red-bg);
+      color: var(--red);
+    }
+
+    /* FAQ Accordion */
     details {
       border-bottom: 1px solid var(--hairline);
     }
@@ -492,10 +801,11 @@
       padding: 15px 20px;
       font-weight: 600;
       font-size: 14.5px;
+      color: var(--ink);
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 12px;
+      gap: 14px;
     }
 
     summary::-webkit-details-marker {
@@ -505,8 +815,9 @@
     summary::after {
       content: "+";
       color: var(--cobalt);
-      font-size: 18px;
+      font-size: 19px;
       font-weight: 500;
+      line-height: 1;
       flex-shrink: 0;
     }
 
@@ -516,15 +827,78 @@
 
     .faq-body {
       padding: 0 20px 16px;
-      color: var(--muted);
+      color: var(--ink-secondary);
       font-size: 13.5px;
     }
 
+    .faq-body p {
+      margin: 0;
+    }
+
+    .faq-body p + p {
+      margin-top: 8px;
+    }
+
+    /* Changelog */
+    .release-block {
+      padding: 18px 22px;
+    }
+
+    .release-block + .release-block {
+      border-top: 1px solid var(--hairline);
+    }
+
+    .release-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .release-ver {
+      font-size: 16px;
+      font-weight: 750;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 24px;
+      transform: translate(-50%, 16px);
+      background: #0F172A;
+      color: #F8FAFC;
+      padding: 10px 18px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 500;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.24);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+      z-index: 100;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .toast {
+        background: #F8FAFC;
+        color: #0F172A;
+      }
+    }
+
     footer {
-      margin-top: 40px;
+      margin-top: 44px;
       padding-top: 20px;
       border-top: 1px solid var(--hairline);
-      color: var(--tertiary);
+      color: var(--muted);
       font-size: 12.5px;
       display: flex;
       flex-wrap: wrap;
@@ -532,104 +906,295 @@
       gap: 8px;
     }
 
+    /* Responsive */
+    @media (max-width: 760px) {
+      .hero {
+        padding: 20px 18px;
+      }
+
+      .hero h1 {
+        font-size: 22px;
+      }
+
+      .hero-specs {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .grid-2 {
+        grid-template-columns: 1fr;
+      }
+
+      .flow-strip {
+        grid-template-columns: 1fr;
+      }
+
+      .card-pad,
+      .layer-card,
+      .release-block {
+        padding: 16px 16px;
+      }
+
+      .step-item {
+        padding: 14px 16px;
+      }
+
+      th, td {
+        padding: 10px 12px;
+      }
+    }
+
+    /* Print Friendly */
     @media print {
-      body { background: #FFFFFF; }
-      .toc { display: none; }
-      .card, .feature-box { break-inside: avoid; }
+      :root {
+        --canvas: #FFFFFF;
+        --surface: #FFFFFF;
+        --subtle: #F3F4F6;
+        --code-bg: #F3F4F6;
+        --hairline: #D1D5DB;
+        --hairline-strong: #9CA3AF;
+        --ink: #000000;
+        --ink-secondary: #1F2937;
+        --muted: #374151;
+        --cobalt: #1D4ED8;
+        --cobalt-soft: #EFF6FF;
+      }
+
+      body {
+        background: #FFFFFF;
+        color: #000000;
+        font-size: 12.5px;
+      }
+
+      .toc-wrap,
+      .copy-btn,
+      .toast {
+        display: none !important;
+      }
+
+      .page {
+        padding: 0;
+        max-width: 100%;
+      }
+
+      .hero,
+      .card,
+      .layer-card,
+      .callout {
+        box-shadow: none;
+        break-inside: avoid;
+      }
+
+      .tab-panel {
+        display: block !important;
+        border-top: 1px solid #D1D5DB;
+      }
+
+      .tab-bar {
+        display: none;
+      }
+
+      details[open] summary::after,
+      summary::after {
+        display: none;
+      }
     }
   </style>
 </head>
 <body>
-  <div class="page">
-    <header class="masthead">
-      <div class="brand-row">
-        <div class="app-mark" aria-hidden="true">
-          <svg width="28" height="28" viewBox="0 0 24 24" fill="none">
-            <rect x="4" y="3" width="16" height="18" rx="3" stroke="#FFFFFF" stroke-width="2" />
-            <path d="M8.5 8.5L13.5 12L8.5 15.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-            <path d="M15.8 8.5V15.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" />
-          </svg>
+  <nav class="toc-wrap" aria-label="文档快速目录">
+    <div class="toc-inner">
+      <span class="toc-brand">清屏 v1.0.6</span>
+      <a class="toc-link" href="#positioning">产品定位</a>
+      <a class="toc-link" href="#dual-layer">双层跳过机制</a>
+      <a class="toc-link" href="#reconnect">断连排查与自动重连</a>
+      <a class="toc-link" href="#keepalive">保活与受限设置</a>
+      <a class="toc-link" href="#privacy">隐私与零联网清单</a>
+      <a class="toc-link" href="#faq">FAQ 与能力边界</a>
+      <a class="toc-link" href="#changelog">v1.0.6 更新说明</a>
+    </div>
+  </nav>
+
+  <main class="page">
+    <!-- 顶部概览 -->
+    <header class="hero" id="positioning">
+      <div class="hero-top">
+        <div class="brand-row">
+          <div class="app-mark" aria-hidden="true">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none">
+              <rect x="4" y="3" width="16" height="18" rx="3" stroke="#FFFFFF" stroke-width="2" />
+              <path d="M8.5 8.5L13.5 12L8.5 15.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M15.8 8.5V15.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </div>
+          <div>
+            <h1>清屏 · 功能与使用说明</h1>
+            <p class="hero-sub">无联网权限的本地安卓开屏广告跳过与防误触跳转工具（免 Root · 纯离线）</p>
+          </div>
         </div>
-        <div class="brand-title">
-          <h1>清屏 · 功能与使用说明</h1>
-          <p>安卓开屏广告跳过与防误触跳转工具（免 Root · 纯本地离线）</p>
+        <div class="meta-tags">
+          <span class="pill cobalt">v1.0.6</span>
+          <span class="pill green">零联网权限</span>
+          <span class="pill">纯本地单文件文档</span>
         </div>
       </div>
-      <div class="meta-tags">
-        <span class="tag accent">零联网权限</span>
-        <span class="tag">Android 8.0 – 17</span>
-        <span class="tag">版本 v1.0.5</span>
+
+      <div class="hero-specs">
+        <div class="spec-item">
+          <div class="spec-label">系统要求</div>
+          <div class="spec-value">Android 8.0+</div>
+          <div class="spec-note">第一层无障碍全版本可用</div>
+        </div>
+        <div class="spec-item">
+          <div class="spec-label">本地 OCR 兜底</div>
+          <div class="spec-value">Android 11+</div>
+          <div class="spec-note">默认关闭，需用户知情开启</div>
+        </div>
+        <div class="spec-item">
+          <div class="spec-label">处理器架构</div>
+          <div class="spec-value">arm64-v8a</div>
+          <div class="spec-note">仅 64 位现代安卓设备</div>
+        </div>
+        <div class="spec-item">
+          <div class="spec-label">数据与网络</div>
+          <div class="spec-value">完全离线</div>
+          <div class="spec-note">无网络权限、无云端备份</div>
+        </div>
       </div>
     </header>
 
-    <nav class="toc" aria-label="文档目录">
-      <a href="#overview">01 核心能力</a>
-      <a href="#setup">02 首次上手</a>
-      <a href="#keepalive">03 保活与自启</a>
-      <a href="#permissions">04 权限与边界</a>
-      <a href="#faq">05 常见问题</a>
-    </nav>
-
-    <!-- 01 核心能力 -->
-    <section id="overview">
+    <!-- 01 双层跳过机制 -->
+    <section id="dual-layer">
       <div class="section-head">
-        <div class="section-kicker">01 / CORE FEATURES</div>
-        <h2>核心功能详解</h2>
-      </div>
-
-      <div class="callout info" style="margin-bottom: 16px;">
-        <div class="callout-title">隐私与离线承诺</div>
-        「清屏」未申请任何网络访问权限（无 <code>INTERNET</code> / <code>ACCESS_NETWORK_STATE</code>），并已关闭安卓云端自动备份（<code>allowBackup=false</code>）。所有规则匹配、拦截统计以及可选的本地 OCR 兜底识别均只在你的手机本地离线完成；OCR 取帧画面仅在内存中短暂存在并立即释放，绝不写入本地存储，物理上也无法联网上传任何数据。
+        <div class="section-kicker">01 / DUAL-LAYER ENGINE</div>
+        <h2>双层跳过机制：先快后稳，宁漏勿误</h2>
+        <p class="section-lead">清屏优先使用几乎不耗电的系统无障碍控件识别；只有当广告把按钮画在画面里、系统读不到控件时，才按你的授权启用本地 OCR 兜底。</p>
       </div>
 
       <div class="grid-2">
-        <div class="feature-box">
-          <h3>双层开屏广告跳过（无障碍优先 + 可选本地 OCR）</h3>
-          <p>第一层无障碍事件驱动毫秒级识别，第二层提供可选的本地离线 OCR 兜底，覆盖部分无障碍树不可见的自绘开屏广告。</p>
-          <ul>
-            <li><strong>第一层（无障碍优先）：</strong>内置 24 款主流应用专属规则与通用开屏模板，在 7 秒启动窗内自动跳过，并带防误点排除词与 1.5 秒冷却。</li>
-            <li><strong>第二层（本地 OCR 兜底，Android 11+）：</strong>默认关闭，需用户在「守护」页明确授权开启。仅在无障碍未命中且处于 7 秒开屏窗口内短暂采样（最多 3 帧），绝不持续截屏。</li>
-            <li><strong>多重证据防误触：</strong>OCR 需同时结合「跳过」/倒计时文字、按钮轮廓与广告标识，证据不足宁可漏拦也绝不点击。</li>
+        <article class="layer-card">
+          <div class="layer-head">
+            <span class="layer-badge l1">第一层 · 默认主力</span>
+            <span class="pill">Android 8.0+</span>
+          </div>
+          <h3>无障碍控件优先（毫秒级响应 · 极低功耗）</h3>
+          <p>纯事件驱动，不在后台轮询扫描。进入应用后仅在 <strong>7 秒开屏保护窗</strong> 内监听界面变化，识别到明确跳过控件后立即执行点击。</p>
+          <ul class="clean-list">
+            <li><strong>广泛覆盖标准与半自定义开屏：</strong>内置 24 款主流应用专属规则、5 类通用关键词及多套通用开屏模板，覆盖标准跳过、倒计时跳过、右下角独立跳过（如底部白描边/暗底胶囊）与官方自推活动倒计时等场景。</li>
+            <li><strong>防误点与冷却保护：</strong>内置排除词过滤（跳过此步骤、跳过登录、跳过片头等不点）、1.5 秒防连点冷却，遇到“跳过 / VIP 去广告”连体布局或受保护界面时主动放弃点击。</li>
+            <li><strong>误触跳转双重防护：</strong>开屏保护窗内自动取消外部跳转确认弹窗（自动放行支付宝、微信、云闪付、银行等支付与常用安全目标）；刚进应用前 4 秒（首页可调 2 / 4 / 6 秒）若被意外拉往陌生第三方应用，自动执行返回拉回；正常选图、选文件与返回聊天不误拉回。</li>
           </ul>
-        </div>
+        </article>
 
-        <div class="feature-box">
-          <h3>误触跳转双重防护</h3>
-          <p>同时覆盖“跳转前弹窗”与“跳走后兜底拉回”，减少开屏期误触或摇一摇跳转带来的打扰。</p>
-          <ul>
-            <li><strong>跳转确认弹窗拦截：</strong>开屏保护窗内遇到“是否允许打开外部应用”弹窗时自动点“取消”。</li>
-            <li><strong>支付与常用跳转放行：</strong>若弹窗涉及支付宝、微信、云闪付、银行等安全目标，自动放行绝不阻断付款。</li>
-            <li><strong>误触跳走自动拉回：</strong>刚进入应用的前 4 秒内（支持在首页切 2 / 4 / 6 秒）若被突然拉往陌生第三方应用，自动执行返回带回原应用。</li>
+        <article class="layer-card">
+          <div class="layer-head">
+            <span class="layer-badge l2">第二层 · 可选兜底</span>
+            <span class="pill">Android 11+ · 默认关闭</span>
+          </div>
+          <h3>本地离线 OCR 兜底（多重确认 · 绝不乱点）</h3>
+          <p>部分开屏广告用自绘图层隐藏了跳过按钮，无障碍服务读不到任何文字。此时可在「守护」页阅读说明并明确同意后开启本功能。</p>
+          <ul class="clean-list">
+            <li><strong>严格按需短暂触发：</strong>仅在进入应用后的 7 秒开屏保护窗内，且第一层无障碍未命中时短暂抓取画面分析（单次启动最多 3 帧、帧间隔 ≥ 1.15 秒），绝不在日常使用中持续截屏。</li>
+            <li><strong>三重证据交叉核验：</strong>必须同时结合「跳过/倒计时文字 + 广告证据（广告标识/活动引导等）+ 按钮形状/描边像素轮廓（胶囊、圆角矩形、圆形进度环、白描边/暗底胶囊）」，并排除常规底部导航与付费/VIP 邻接文字；<strong>证据不足宁可漏拦也绝不误触</strong>。</li>
+            <li><strong>纯本地零留存 + 自动释放内存：</strong>使用安装包内置的 ML Kit 中文离线模型，画面仅在内存中处理并用完立即回收释放，<strong>不保存截图、不写日志、不存页面文字、不上传</strong>；闲置 2 分钟或关闭功能/无障碍服务时自动卸载模型释放内存。</li>
           </ul>
-        </div>
+        </article>
+      </div>
 
-        <div class="feature-box">
-          <h3>按应用统计与真实图标排行</h3>
-          <p>每一次跳过或拉回均记录在本地 SQLite 数据库中，重启手机数据不丢失。</p>
-          <ul>
-            <li>支持按 <strong>今日 / 近 7 天 / 全部</strong> 筛选，展示总次数、开屏跳过与误触拦截拆分及估算节省时间。</li>
-            <li>排行列表直接显示每个已安装应用的<strong>真实系统图标</strong>与中文名称。</li>
-            <li>点击任意应用可展开详情面板，查看最近拦截时间、命中类型（区分「开屏跳过 / 本地OCR跳过 / 弹窗拦截 / 误触拉回」）与预设规则说明，并支持一键加入白名单或单独清空记录。</li>
-          </ul>
+      <div class="card" style="margin-top: 14px;">
+        <div class="card-pad" style="padding-bottom: 14px;">
+          <div style="font-weight: 700; font-size: 14.5px;">一次开屏检测是怎么走完的？</div>
+          <div style="font-size: 13px; color: var(--muted); margin-top: 2px;">如果覆盖升级后系统尚未激活无障碍取帧能力，清屏会自动平滑回退为第一层无障碍识别，不影响正常使用。</div>
         </div>
+        <div class="flow-strip">
+          <div class="flow-step">
+            <div class="flow-num">STEP 1</div>
+            <div class="flow-title">进入应用 · 开启 7 秒窗口</div>
+            <div class="flow-desc">检查白名单与受保护页面信号，命中受保护界面立即停止。</div>
+          </div>
+          <div class="flow-step">
+            <div class="flow-num">STEP 2</div>
+            <div class="flow-title">第一层无障碍优先</div>
+            <div class="flow-desc">事件驱动毫秒级匹配控件；一旦命中即完成跳过，不再触发 OCR。</div>
+          </div>
+          <div class="flow-step">
+            <div class="flow-num">STEP 3</div>
+            <div class="flow-title">未命中 → 可选 OCR 采样</div>
+            <div class="flow-desc">仅已授权且 Android 11+ 时按需取帧（最多 3 帧），识别完立即回收画面。</div>
+          </div>
+          <div class="flow-step">
+            <div class="flow-num">STEP 4</div>
+            <div class="flow-title">多重门控 → 点击或放弃</div>
+            <div class="flow-desc">文字 + 广告证据 + 按钮轮廓全部满足才点击；否则安全放弃。</div>
+          </div>
+        </div>
+      </div>
 
-        <div class="feature-box">
-          <h3>白名单与保活体检</h3>
-          <p>所有关键开关和权限项都配有清晰的即时反馈，从系统设置切回软件时自动刷新状态。</p>
-          <ul>
-            <li><strong>应用白名单：</strong>支持按名称/包名搜索，支持一键切换“显示系统应用”，加入后彻底跳过检测。</li>
-            <li><strong>保活体检：</strong>实时检查无障碍服务、忽略电池优化、常驻守护通知和开机自启动 4 项状态，一键直达系统设置。</li>
-            <li><strong>安全中转默认保护：</strong>微信、支付宝、QQ、浏览器、系统相机及主流中文输入法默认免误触拉回。</li>
-          </ul>
-        </div>
+      <div class="callout info" style="margin-top: 14px;">
+        <div class="callout-title">按应用统计与真实图标（纯本地 SQLite）</div>
+        拦截统计支持按 <strong>今日 / 近 7 天 / 全部</strong> 查看，并直接展示各应用的真实系统图标。单应用明细会清楚区分「开屏跳过」「本地OCR跳过」「弹窗拦截」「误触拉回」，且只保存预设规则说明、<strong>不保存任何页面文字</strong>；未完成或被取消的手势不计入次数，随时支持单应用或全量清空。
       </div>
     </section>
 
-    <!-- 02 首次上手 -->
-    <section id="setup">
+    <!-- 02 断连排查与自动重连 -->
+    <section id="reconnect">
       <div class="section-head">
-        <div class="section-kicker">02 / QUICK START</div>
-        <h2>首次安装与授权步骤</h2>
+        <div class="section-kicker">02 / RECONNECT &amp; SELF-HEAL · v1.0.6 重点升级</div>
+        <h2>划掉后台后无障碍断连：原因排查与自动重连</h2>
+        <p class="section-lead">这是安卓无障碍工具最常见的痛点。清屏把原因讲清楚，并提供“普通手动方案”和“进阶一次授权自动重连方案”两种选择。</p>
+      </div>
+
+      <div class="callout warn" style="margin-bottom: 14px;">
+        <div class="callout-title">为什么在最近任务划掉「清屏」后，开关还亮着却不跳广告了？</div>
+        安卓系统在用户手动从最近任务划掉应用卡片后，往往会<strong>断开无障碍服务的底层连接</strong>，但系统设置里的无障碍开关仍然显示为“已开启”。下次重新打开「清屏」时，系统默认也不会帮你自动重连。因此清屏将“已授权”与“已连接”分开检测，一旦断连就会在首页弹出明确提示卡片，不会假装仍在运行。
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-pad">
+            <div class="layer-head">
+              <span class="layer-badge l1">普通方案 · 无需任何额外工具</span>
+            </div>
+            <h3 style="margin: 0 0 8px; font-size: 16px;">一键跳去重开 + 锁定后台卡片</h3>
+            <p style="margin: 0 0 12px; font-size: 13.5px; color: var(--muted);">适合不想折腾无线调试或电脑命令的大多数用户，30 秒内即可恢复正常。</p>
+            <ol class="clean-list" style="padding-left: 19px;">
+              <li>打开「清屏」首页，看到顶部黄色<strong>「无障碍服务已断开连接」</strong>卡片后，点击<strong>「去重开无障碍」</strong>。</li>
+              <li>在系统无障碍列表中找到「清屏」，将开关<strong>关闭后再重新打开</strong>，返回首页确认状态变为「守护运行中」。</li>
+              <li>在手机最近任务界面将「清屏」卡片<strong>加锁</strong>（防止清理后台时误划掉），并在「设置 → 保活体检」完成自启动与忽略电池优化。</li>
+            </ol>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-pad">
+            <div class="layer-head">
+              <span class="layer-badge l2">进阶方案 · 可选 · 一次授权长期生效</span>
+            </div>
+            <h3 style="margin: 0 0 8px; font-size: 16px;">断连自动重连（Shizuku / 电脑 ADB）</h3>
+            <p style="margin: 0 0 12px; font-size: 13.5px; color: var(--muted);">在「设置 → 断连自动重连（高级 · 可选）」中，任选下面两种方式之一授予 <code>WRITE_SECURE_SETTINGS</code> 权限即可：</p>
+            <ul class="clean-list">
+              <li><strong>方式一 · Shizuku 免电脑一键授权：</strong>在手机上安装并按无线调试步骤启动 <strong>Shizuku</strong>，回到清屏设置页点击<strong>「通过 Shizuku 一键授权」</strong>。授权一次即可长期有效，之后<strong>即使停止或关闭 Shizuku 依然有效</strong>。</li>
+              <li><strong>方式二 · 电脑 ADB 单次命令：</strong>手机开启 USB 调试并连接电脑，在电脑终端运行下方单条命令。只需执行一次，<strong>拔掉数据线或重启手机后依然保持生效</strong>（卸载重装除外）。</li>
+            </ul>
+            <div class="cmd-box" aria-label="ADB 授权命令">
+              <span class="cmd-code" id="adb-cmd">adb shell pm grant com.qingping.app android.permission.WRITE_SECURE_SETTINGS</span>
+              <button class="copy-btn" type="button" data-copy-target="adb-cmd">复制命令</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="callout good" style="margin-top: 14px;">
+        <div class="callout-title">自动重连的严格安全边界</div>
+        授予 <code>WRITE_SECURE_SETTINGS</code> 后，清屏仅在<strong>重新打开应用或开机恢复检测到无障碍断连</strong>时自动尝试重连（也可在首页或设置页手动点击「立即自动重连」）。重连过程会<strong>严格保留手机上其它已开启的无障碍服务</strong>；如果用户主动在系统设置里关闭了「清屏」无障碍开关，清屏<strong>绝不会越权替你打开</strong>。整个过程完全在本地完成，不新增任何网络权限。
+      </div>
+    </section>
+
+    <!-- 03 保活体检与受限设置 -->
+    <section id="keepalive">
+      <div class="section-head">
+        <div class="section-kicker">03 / SETUP &amp; KEEP-ALIVE</div>
+        <h2>保活体检、各品牌自启与安卓 13+ 受限设置指南</h2>
+        <p class="section-lead">按顺序完成首次授权与保活配置，可显著减少锁屏休眠或日常清后台导致的守护中断。</p>
       </div>
 
       <div class="card" style="margin-bottom: 14px;">
@@ -637,304 +1202,505 @@
           <li class="step-item">
             <div class="step-num">1</div>
             <div class="step-body">
-              <h4>安装 APK 安装包</h4>
-              <p>将 <code>app-debug.apk</code> 传到安卓手机并点击安装。若系统提示“允许来自此来源的应用”，按提示放行即可。</p>
+              <h4>开启「无障碍服务」（核心必选）</h4>
+              <p>打开「清屏」，点击首页顶部引导条或前往「设置 → 保活体检 → 无障碍服务 → 去设置」，在系统无障碍列表（通常位于“已下载的应用”）中开启「清屏 · 开屏跳过与防误触」。</p>
             </div>
           </li>
           <li class="step-item">
             <div class="step-num">2</div>
             <div class="step-body">
-              <h4>开启「无障碍服务」（最核心）</h4>
-              <p>打开「清屏」，点击首页蓝色提示条或底部「设置 → 保活体检 → 无障碍服务 → 去设置」，在系统无障碍列表（通常在“已下载的应用”分类中）找到「清屏 · 开屏跳过与防误触」并打开开关。</p>
+              <h4>开启「忽略电池优化」</h4>
+              <p>在「保活体检」点击「忽略电池优化 → 去设置」，将清屏设为“不受限制 / 无限制”，防止锁屏几分钟后被系统省电策略冻结。</p>
             </div>
           </li>
           <li class="step-item">
             <div class="step-num">3</div>
             <div class="step-body">
-              <h4>放行电池优化与常驻通知</h4>
-              <p>在「保活体检」页依次点击「忽略电池优化」和「常驻守护通知」允许授权。开启后通知栏会常驻一条静默状态提示（显示今日拦截次数），可显著提升后台存活率。</p>
+              <h4>允许「常驻守护通知」</h4>
+              <p>在「保活体检」允许通知权限，并保持「显示常驻守护通知」开启。通知栏会展示一条可见的静默守护状态（显示今日拦截次数），用于提升后台存活优先级（注：通知在运行不代表无障碍一定已连接，两者状态独立显示）。</p>
             </div>
           </li>
           <li class="step-item">
             <div class="step-num">4</div>
             <div class="step-body">
-              <h4>配置自启动并锁定后台</h4>
-              <p>按下方「03 保活与自启」中对应你手机品牌的路径开启自启动，并在手机多任务界面将「清屏」卡片加锁，最后在体检页打开“已按指引配置”开关即可完成全部体检。</p>
+              <h4>配置厂商「开机自启动」并锁定多任务卡片</h4>
+              <p>在「保活体检」点「开机自启动 → 去设置」（清屏内置主流国产机型自启入口直达），同时在最近任务列表把「清屏」卡片加锁，完成后打开“已在系统设置中开启自启动并锁定后台”确认开关。</p>
             </div>
           </li>
         </ol>
       </div>
 
-      <div class="callout warn">
-        <div class="callout-title">安卓 13 及以上“无障碍开关置灰 / 受限设置”解锁方法</div>
-        非应用商店直接安装的软件，安卓 13–17 会默认锁定无障碍开关并提示“出于安全考虑，目前无法使用此设置”。解决方法只需 3 步：
-        <br />1. 在「清屏 → 设置」展开“安卓 13 及以上无障碍开关置灰怎么办”，点击<strong>打开清屏应用详情页</strong>；
-        <br />2. 点击系统应用详情页右上角 <strong>⋮（更多）</strong>，选择<strong>允许受限设置</strong>并验证锁屏密码；
-        <br />3. 返回系统「无障碍」页面，即可正常开启「清屏」。
-      </div>
-    </section>
-
-    <!-- 03 保活与自启 -->
-    <section id="keepalive">
-      <div class="section-head">
-        <div class="section-kicker">03 / KEEP-ALIVE &amp; AUTO-START</div>
-        <h2>各品牌手机开机自启与防杀后台指南</h2>
+      <!-- 安卓 13+ 受限设置 -->
+      <div class="callout warn" style="margin-bottom: 14px;">
+        <div class="callout-title">安卓 13 及以上“无障碍开关置灰 / 受限设置”怎么解锁？</div>
+        直接安装 APK（非官方应用商店下载）时，安卓 13 及以上系统出于安全策略会默认锁定无障碍开关并提示“出于安全考虑，目前无法使用此设置”。按以下 3 步放行即可：
+        <ol style="margin: 8px 0 0; padding-left: 20px;">
+          <li>在「清屏 → 设置」中展开<strong>「安卓 13 及以上无障碍开关置灰怎么办？」</strong>，点击<strong>「打开清屏应用详情页」</strong>；</li>
+          <li>在系统应用详情页点击右上角 <strong>⋮（更多菜单）</strong>，选择<strong>「允许受限设置」</strong>并验证锁屏密码/指纹；</li>
+          <li>返回系统「无障碍」列表，此时「清屏」开关即可正常开启。</li>
+        </ol>
       </div>
 
-      <div class="card" style="margin-bottom: 16px;">
-        <div class="tab-bar" role="tablist" aria-label="手机品牌切换">
-          <button class="tab-btn active" data-tab="xiaomi" type="button">小米 / 澎湃 OS</button>
-          <button class="tab-btn" data-tab="huawei" type="button">华为 / 鸿蒙</button>
-          <button class="tab-btn" data-tab="honor" type="button">荣耀 MagicOS</button>
-          <button class="tab-btn" data-tab="oppo" type="button">OPPO / 一加</button>
-          <button class="tab-btn" data-tab="vivo" type="button">vivo / iQOO</button>
-          <button class="tab-btn" data-tab="generic" type="button">三星 / 原生安卓</button>
+      <!-- 品牌保活指南 Tabs -->
+      <div class="card" style="margin-bottom: 14px;">
+        <div class="tab-bar" role="tablist" aria-label="手机品牌保活设置指引">
+          <button class="tab-btn active" role="tab" aria-selected="true" data-tab="xiaomi" type="button">小米 / 澎湃 OS</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="huawei" type="button">华为 / 鸿蒙</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="honor" type="button">荣耀 MagicOS</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="oppo" type="button">OPPO / 一加</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="vivo" type="button">vivo / iQOO</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="generic" type="button">三星 / 原生安卓</button>
         </div>
 
-        <div class="tab-panel active" id="tab-xiaomi">
+        <div class="tab-panel active" id="tab-xiaomi" role="tabpanel">
           <ol>
-            <li><strong>开启自启动：</strong><span class="path-code">设置 → 应用设置 → 授权管理 → 自启动管理</span>，找到「清屏」并开启（可在清屏保活体检页一键尝试直达）。</li>
-            <li><strong>省电设为无限制：</strong><span class="path-code">应用信息 → 省电策略 → 无限制</span>。</li>
-            <li><strong>多任务加锁：</strong>打开最近任务界面，长按「清屏」卡片点击<strong>小锁图标</strong>，避免一键清理时被杀掉。</li>
+            <li><strong>开启自启动：</strong><span class="path-code">设置 → 应用设置 → 授权管理 → 自启动管理</span>，找到「清屏」并允许。</li>
+            <li><strong>省电策略无限制：</strong><span class="path-code">应用信息 → 省电策略 → 无限制</span>。</li>
+            <li><strong>最近任务加锁：</strong>打开多任务界面，长按「清屏」卡片点击<strong>小锁图标</strong>，避免一键清理时误划掉。</li>
           </ol>
         </div>
 
-        <div class="tab-panel" id="tab-huawei">
+        <div class="tab-panel" id="tab-huawei" role="tabpanel">
           <ol>
-            <li><strong>关闭自动管理：</strong><span class="path-code">设置 → 应用和服务 → 应用启动管理</span>，找到「清屏」，关闭“自动管理”。</li>
-            <li><strong>手动勾选三项：</strong>在弹窗中打开<strong>允许自启动</strong>、<strong>允许关联启动</strong>、<strong>允许后台活动</strong>。</li>
-            <li><strong>后台锁定：</strong>进入最近任务列表，将「清屏」卡片<strong>向下轻滑</strong>直到右上角出现锁图标。</li>
+            <li><strong>关闭自动管理：</strong><span class="path-code">设置 → 应用和服务 → 应用启动管理</span>，找到「清屏」并关闭“自动管理”。</li>
+            <li><strong>手动打开三项：</strong>在弹窗中开启<strong>允许自启动</strong>、<strong>允许关联启动</strong>、<strong>允许后台活动</strong>。</li>
+            <li><strong>后台锁定：</strong>进入最近任务，将「清屏」卡片<strong>向下轻滑</strong>直至右上角出现锁图标。</li>
           </ol>
         </div>
 
-        <div class="tab-panel" id="tab-honor">
+        <div class="tab-panel" id="tab-honor" role="tabpanel">
           <ol>
-            <li><strong>启动管理：</strong><span class="path-code">设置 → 应用 → 应用启动管理</span>，找到「清屏」，关闭自动管理并打开“允许自启动”和“允许后台活动”。</li>
-            <li><strong>电池优化：</strong><span class="path-code">应用信息 → 耗电管理</span>，确保未被限制后台运行。</li>
-            <li><strong>卡片加锁：</strong>在最近任务页面下滑「清屏」卡片完成锁定。</li>
+            <li><strong>启动管理：</strong><span class="path-code">设置 → 应用 → 应用启动管理</span>，找到「清屏」，关闭自动管理并打开“允许自启动”与“允许后台活动”。</li>
+            <li><strong>耗电无限制：</strong><span class="path-code">应用信息 → 耗电管理</span>，确保未被系统限制后台运行。</li>
+            <li><strong>卡片加锁：</strong>在最近任务界面下滑「清屏」卡片锁定。</li>
           </ol>
         </div>
 
-        <div class="tab-panel" id="tab-oppo">
+        <div class="tab-panel" id="tab-oppo" role="tabpanel">
           <ol>
-            <li><strong>允许自启动：</strong><span class="path-code">设置 → 应用 → 自启动</span>（或应用管理 → 清屏 → 耗电管理），打开“允许自启动”与“允许完全后台行为”。</li>
+            <li><strong>允许自启动与后台：</strong><span class="path-code">设置 → 应用 → 自启动</span>（或应用管理 → 清屏 → 耗电管理），打开“允许自启动”与“允许完全后台行为”。</li>
             <li><strong>多任务加锁：</strong>进入最近任务，点击「清屏」卡片右上角 <strong>⋮ → 锁定</strong>。</li>
           </ol>
         </div>
 
-        <div class="tab-panel" id="tab-vivo">
+        <div class="tab-panel" id="tab-vivo" role="tabpanel">
           <ol>
-            <li><strong>开启自启动：</strong><span class="path-code">i 管家 → 应用管理 → 权限管理 → 自启动</span>，找到「清屏」打开。</li>
+            <li><strong>开启自启动：</strong><span class="path-code">i 管家 → 应用管理 → 权限管理 → 自启动</span>，找到「清屏」开启。</li>
             <li><strong>高耗电白名单：</strong><span class="path-code">设置 → 电池 → 后台耗电管理 → 清屏 → 允许后台高耗电</span>。</li>
             <li><strong>后台锁定：</strong>在最近任务界面下拉「清屏」卡片或点击左上角锁图标。</li>
           </ol>
         </div>
 
-        <div class="tab-panel" id="tab-generic">
+        <div class="tab-panel" id="tab-generic" role="tabpanel">
           <ol>
-            <li><strong>电池无限制：</strong><span class="path-code">设置 → 应用 → 清屏 → 电池 → 不受限制</span>。</li>
-            <li><strong>三星设备额外一步：</strong><span class="path-code">设置 → 电池 → 后台使用限制 → 从不自动休眠的应用</span>，将「清屏」加入名单。</li>
-            <li><strong>重启恢复：</strong>确保系统无障碍列表中的「清屏」保持开启，重启手机后将自动恢复常驻守护。</li>
+            <li><strong>电池不受限制：</strong><span class="path-code">设置 → 应用 → 清屏 → 电池 → 不受限制</span>。</li>
+            <li><strong>三星设备补充：</strong><span class="path-code">设置 → 电池 → 后台使用限制 → 从不自动休眠的应用</span>，将「清屏」加入名单。</li>
+            <li><strong>重启后恢复：</strong>保持系统无障碍中「清屏」开关处于开启状态，正常重启解锁后由系统按授权恢复守护。</li>
           </ol>
         </div>
       </div>
 
-      <!-- 交互式保活配置自查清单 -->
+      <!-- 交互式保活自查清单 -->
       <div class="card">
         <div class="checklist-header">
-          <span>真机配置自查清单（勾选跟踪进度）</span>
+          <span>配置自查清单（点击勾选跟踪进度）</span>
           <span class="checklist-score" id="check-score">已完成 0 / 4</span>
         </div>
         <label class="check-row">
           <input type="checkbox" class="ka-check" />
           <div>
-            <div class="check-title">已授予「清屏」无障碍服务权限</div>
-            <div class="check-desc">安卓 13+ 已先在应用详情页点击“允许受限设置”</div>
+            <div class="check-title">已开启「清屏」无障碍服务且首页显示「守护运行中」</div>
+            <div class="check-desc">安卓 13+ 若开关置灰，已先在应用详情页点击“允许受限设置”</div>
           </div>
         </label>
         <label class="check-row">
           <input type="checkbox" class="ka-check" />
           <div>
-            <div class="check-title">已忽略电池优化（后台无限制）</div>
-            <div class="check-desc">防止息屏几分钟后被系统冻结</div>
+            <div class="check-title">已将电池优化设为“忽略 / 无限制”</div>
+            <div class="check-desc">降低锁屏或闲置后被系统省电休眠的概率</div>
           </div>
         </label>
         <label class="check-row">
           <input type="checkbox" class="ka-check" />
           <div>
-            <div class="check-title">已允许常驻守护通知</div>
-            <div class="check-desc">通知栏可以看到“清屏守护运行中”静默提示</div>
+            <div class="check-title">已允许通知权限并看到常驻守护状态条</div>
+            <div class="check-desc">系统前台守护通知可见，提升后台存活率</div>
           </div>
         </label>
         <label class="check-row">
           <input type="checkbox" class="ka-check" />
           <div>
-            <div class="check-title">已开启系统自启动并在多任务卡片加锁</div>
-            <div class="check-desc">清理后台或重启手机后可最大限度保持生效</div>
+            <div class="check-title">已按机型开启自启动并在最近任务卡片加锁</div>
+            <div class="check-desc">可选：如希望划掉后台后免手动重开，可再按上方指引开启断连自动重连</div>
           </div>
         </label>
       </div>
     </section>
 
-    <!-- 04 权限与系统边界 -->
-    <section id="permissions">
+    <!-- 04 隐私与零联网透明清单 -->
+    <section id="privacy">
       <div class="section-head">
-        <div class="section-kicker">04 / PERMISSIONS &amp; BOUNDARIES</div>
-        <h2>权限清单与系统边界说明</h2>
+        <div class="section-kicker">04 / PRIVACY &amp; PERMISSIONS</div>
+        <h2>隐私承诺与零联网透明清单</h2>
+        <p class="section-lead">安装包实际声明了哪些权限、又主动移除了哪些权限与组件，全部公开可查。</p>
       </div>
 
-      <div class="card" style="margin-bottom: 16px;">
-        <table>
-          <thead>
-            <tr>
-              <th style="width: 24%;">能力项</th>
-              <th style="width: 18%;">实现状态</th>
-              <th>说明与边界</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td><strong>第一层：无障碍开屏跳过</strong></td>
-              <td><span class="badge-ok">稳定支持</span></td>
-              <td>优先覆盖带文字、倒计时或无障碍标签的标准开屏跳过按钮；低功耗事件驱动，所有受支持安卓版本均可用。</td>
-            </tr>
-            <tr>
-              <td><strong>第二层：本地 OCR 兜底</strong></td>
-              <td><span class="badge-ok">可选开启（Android 11+）</span></td>
-              <td>默认关闭，需用户知情授权后开启。仅在进入应用 7 秒开屏窗内且无障碍未命中时短暂采样（最多 3 帧），画面仅驻留内存用完即释放，不落盘不联网。基于多重证据门控，对纯图标无文字、无广告证据或 <code>FLAG_SECURE</code> 受保护页不会点击，不承诺 100% 拦截。覆盖升级后如系统未激活取帧能力，会自动平滑回退到第一层无障碍识别。</td>
-            </tr>
-            <tr>
-              <td><strong>跳转确认弹窗取消</strong></td>
-              <td><span class="badge-ok">稳定支持</span></td>
-              <td>开屏保护窗内自动点掉“打开外部应用”确认弹窗，并自动放行支付宝/微信等支付跳转。</td>
-            </tr>
-            <tr>
-              <td><strong>误触跳走自动拉回</strong></td>
-              <td><span class="badge-ok">支持（可开关）</span></td>
-              <td>免 Root 无法在跳转前 100% 掐断跨应用启动，因此采用“开屏保护窗内跳走即刻自动返回”的兜底机制，可在首页随时关闭或调节 2/4/6 秒窗口。</td>
-            </tr>
-            <tr>
-              <td><strong>按 App 图标统计</strong></td>
-              <td><span class="badge-ok">稳定支持</span></td>
-              <td>纯本地 SQLite 存储，支持今日 / 近 7 天 / 全部排行、明细查看、单应用清空与全量重置。</td>
-            </tr>
-            <tr>
-              <td><strong>禁用“摇一摇”传感器</strong></td>
-              <td><span class="badge-limit">系统限制</span></td>
-              <td>免 Root 普通软件无权关闭其他 App 读取手机陀螺仪/加速度计；清屏通过极速跳过开屏并在摇一摇触发弹窗或跳走时立刻拦截/拉回来缓解。</td>
-            </tr>
-            <tr>
-              <td><strong>对抗“强行停止”与清后台</strong></td>
-              <td><span class="badge-limit">需配合系统设置</span></td>
-              <td>配合自启动 + 电池无限制 + 常驻通知 + 多任务加锁可稳定长期运行；但若手动点击系统“强行停止”，安卓机制决定了任何普通 App 均无法自行原地复活。</td>
-            </tr>
-            <tr>
-              <td><strong>银行 / 支付安全页</strong></td>
-              <td><span class="badge-limit">系统安全隔离</span></td>
-              <td>银行与支付密码页面出于安全保护会屏蔽无障碍读取，清屏不会也无法读取此类页面。</td>
-            </tr>
-          </tbody>
-        </table>
+      <div class="card" style="margin-bottom: 14px;">
+        <div class="card-pad" style="padding-bottom: 12px;">
+          <div style="font-weight: 700; font-size: 15px;">一、安装包实际声明的全部权限</div>
+          <div style="font-size: 13px; color: var(--muted); margin-top: 2px;">对照 <code>AndroidManifest.xml</code> 与最终安装包合并后的权限清单（<code>aapt2 dump permissions</code>），无隐藏权限。</div>
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th style="width: 34%;">权限名称</th>
+                <th style="width: 16%;">默认状态</th>
+                <th>具体用途说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>BIND_ACCESSIBILITY_SERVICE</code></td>
+                <td><span class="badge ok">用户手动开启</span></td>
+                <td>核心能力：识别开屏跳过控件、取消跳转弹窗、执行返回拉回，以及在 Android 11+ 用户开启本地 OCR 兜底后按需读取单帧画面（<code>canTakeScreenshot</code>）。</td>
+              </tr>
+              <tr>
+                <td><code>RECEIVE_BOOT_COMPLETED</code></td>
+                <td><span class="badge ok">开机/升级触发</span></td>
+                <td>手机正常重启解锁或应用覆盖升级后，检查守护状态并按系统授权恢复前台守护（若用户已授予可选自动重连权限且检测到断连，则尝试自动重连）。</td>
+              </tr>
+              <tr>
+                <td><code>FOREGROUND_SERVICE</code><br /><code>FOREGROUND_SERVICE_SPECIAL_USE</code></td>
+                <td><span class="badge ok">前台守护</span></td>
+                <td>在通知栏展示可见的常驻守护通知，不隐藏通知、不伪装系统进程。</td>
+              </tr>
+              <tr>
+                <td><code>POST_NOTIFICATIONS</code></td>
+                <td><span class="badge ok">用户授权</span></td>
+                <td>向用户展示常驻守护状态与今日拦截次数统计。</td>
+              </tr>
+              <tr>
+                <td><code>REQUEST_IGNORE_BATTERY_OPTIMIZATIONS</code></td>
+                <td><span class="badge ok">用户授权</span></td>
+                <td>在「保活体检」中一键跳转至系统电池优化白名单申请页。</td>
+              </tr>
+              <tr>
+                <td><code>QUERY_ALL_PACKAGES</code></td>
+                <td><span class="badge ok">本地查询</span></td>
+                <td>纯本地读取已安装应用列表，用于在「统计排行」与「应用白名单」中展示真实应用名称与系统图标，绝不上传。</td>
+              </tr>
+              <tr>
+                <td><code>WRITE_SECURE_SETTINGS</code></td>
+                <td><span class="badge opt">默认未授予 · 可选</span></td>
+                <td>系统级保护权限，安装时<strong>不会</strong>自动获得。仅在用户主动通过 Shizuku 或电脑 ADB 单次授权后，用于在已开启的无障碍服务断连时自动重连；用户主动关闭无障碍时绝不越权打开。</td>
+              </tr>
+              <tr>
+                <td><code>moe.shizuku.manager.permission.API_V23</code></td>
+                <td><span class="badge opt">依赖引入 · 可选</span></td>
+                <td>由 Shizuku 依赖自动引入的本机跨进程通信权限，仅用于在用户主动点击「通过 Shizuku 一键授权」免电脑授权时与本机 Shizuku 应用通信，不含任何联网能力。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <div class="card">
-        <div class="card-pad">
-          <div style="font-weight: 650; margin-bottom: 8px;">安装包实际声明的全部权限（不含网络权限）</div>
-          <p style="margin: 0; color: var(--muted); font-size: 13.5px;">
-            <code>BIND_ACCESSIBILITY_SERVICE</code>（核心跳过、防误触及 Android 11+ 可选的按需无障碍取帧能力 <code>canTakeScreenshot</code>）、
-            <code>RECEIVE_BOOT_COMPLETED</code>（开机恢复守护）、
-            <code>FOREGROUND_SERVICE</code> &amp; <code>FOREGROUND_SERVICE_SPECIAL_USE</code>（通知栏常驻守护）、
-            <code>POST_NOTIFICATIONS</code>（展示常驻守护状态）、
-            <code>REQUEST_IGNORE_BATTERY_OPTIMIZATIONS</code>（一键跳转电池优化白名单）、
-            <code>QUERY_ALL_PACKAGES</code>（在统计排行与白名单中展示已安装应用的真实名称与图标）。
-          </p>
+        <div class="card-pad" style="padding-bottom: 12px;">
+          <div style="font-weight: 700; font-size: 15px;">二、已显式移除的网络权限与第三方遥测组件</div>
+          <div style="font-size: 13px; color: var(--muted); margin-top: 2px;">在清单合并阶段通过 <code>tools:node="remove"</code> 强制剔除，确保从底层物理隔离网络。</div>
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th style="width: 34%;">移除 / 关闭项</th>
+                <th style="width: 16%;">状态</th>
+                <th>隐私意义</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>INTERNET</code></td>
+                <td><span class="badge removed">已移除</span></td>
+                <td>清屏无法发起任何网络连接，物理上杜绝上传屏幕内容、统计数据或应用列表。</td>
+              </tr>
+              <tr>
+                <td><code>ACCESS_NETWORK_STATE</code></td>
+                <td><span class="badge removed">已移除</span></td>
+                <td>不探测手机 Wi-Fi 或移动网络状态。</td>
+              </tr>
+              <tr>
+                <td><code>WAKE_LOCK</code></td>
+                <td><span class="badge removed">已移除</span></td>
+                <td>不申请 CPU 唤醒锁，避免无谓消耗后台电量。</td>
+              </tr>
+              <tr>
+                <td><code>ML Kit / DataTransport</code> 后台调度组件</td>
+                <td><span class="badge removed">已移除</span></td>
+                <td>强制移除 <code>TransportBackendDiscovery</code>、<code>JobInfoSchedulerService</code> 与 <code>AlarmManagerSchedulerBroadcastReceiver</code>，彻底消除离线 OCR 依赖库自带的后台遥测任务。</td>
+              </tr>
+              <tr>
+                <td><code>android:allowBackup="false"</code></td>
+                <td><span class="badge removed">已关闭</span></td>
+                <td>禁止安卓系统将本地统计数据库与偏好设置自动备份到云端。</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </section>
 
-    <!-- 05 常见问题 -->
+    <!-- 05 常见问题与能力边界 -->
     <section id="faq">
       <div class="section-head">
-        <div class="section-kicker">05 / FAQ</div>
-        <h2>常见问题</h2>
+        <div class="section-kicker">05 / FAQ &amp; BOUNDARIES</div>
+        <h2>能力边界与常见问题</h2>
+        <p class="section-lead">明确告诉你能做什么、做不到什么，以及为什么清屏宁可漏拦也绝不盲目点击。</p>
+      </div>
+
+      <div class="card" style="margin-bottom: 14px;">
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th style="width: 26%;">场景 / 能力</th>
+                <th style="width: 18%;">真实状态</th>
+                <th>说明与边界</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>标准与半自定义开屏跳过</strong></td>
+                <td><span class="badge ok">稳定支持</span></td>
+                <td>第一层无障碍控件事件驱动，毫秒级跳过带文字、倒计时、无障碍标签或已知模板的开屏广告。</td>
+              </tr>
+              <tr>
+                <td><strong>自绘开屏广告（本地 OCR）</strong></td>
+                <td><span class="badge opt">可选 · Android 11+</span></td>
+                <td>默认关闭，需知情开启。通过文字 + 广告证据 + 按钮形状/描边多重确认；不保证覆盖所有自绘广告，但严格避免误触正常页面。</td>
+              </tr>
+              <tr>
+                <td><strong>纯图形无文字 / 强防自动化广告</strong></td>
+                <td><span class="badge limit">可能漏拦</span></td>
+                <td>若广告跳过按钮既无无障碍信息、又完全没有「跳过/倒计时」文字与明确广告特征，清屏不会盲目按固定坐标乱点，因此不承诺 100% 零漏拦。</td>
+              </tr>
+              <tr>
+                <td><strong>禁用“摇一摇”手机传感器</strong></td>
+                <td><span class="badge limit">免 Root 无法禁用</span></td>
+                <td>普通非 Root 应用无权屏蔽其他 App 读取陀螺仪/加速度计。清屏通过尽快跳过开屏，以及在摇一摇触发跳转弹窗或跳走时立刻取消/拉回来缓解打扰。</td>
+              </tr>
+              <tr>
+                <td><strong>银行 / 支付 / 密码受保护页</strong></td>
+                <td><span class="badge limit">主动避让</span></td>
+                <td>系统会对敏感页面施加 <code>FLAG_SECURE</code> 或无障碍隔离，清屏自身也内置受保护界面检测，遇到支付、密码、授权等页面一律不截屏、不点击。</td>
+              </tr>
+              <tr>
+                <td><strong>系统极限杀后台 / 强行停止</strong></td>
+                <td><span class="badge limit">系统机制限制</span></td>
+                <td>手动划掉后台导致断连可通过普通重开或可选自动重连恢复；但若在系统应用详情页点击<strong>「强行停止」</strong>，安卓机制决定了任何普通应用都无法自行在后台拉起，需手动打开一次清屏或重启手机。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <div class="card">
-        <details>
-          <summary>为什么某个应用刚装完或日常用着突然被拉回了？</summary>
+        <details open>
+          <summary>为什么清屏坚持“宁漏勿误”，不承诺 100% 跳过所有开屏广告？</summary>
           <div class="faq-body">
-            正常选图、选文件或返回聊天不应触发拉回，跨应用切换本身不代表广告。遇到误判可查看统计明细的类型和目标应用；无需提供聊天或照片。你可以：1）在首页将“开屏误触保护窗”缩短为 <strong>2 秒</strong>；2）在「设置 → 应用白名单」中把该应用加入白名单；3）或直接关闭首页的“误触跳转拦截与拉回”开关，只保留开屏自动跳过。
+            <p>如果为了追求“100% 不漏”而放宽条件或按屏幕固定坐标盲点，一旦开屏广告提前结束或该应用本身没有开屏广告，点击就会落到首页横幅、VIP 付费入口、权限弹窗甚至聊天/支付按钮上，后果远比多看 3 秒广告严重。</p>
+            <p>因此清屏坚持“证据充分才点击，证据不足宁可漏拦也不误触”，把安全放在第一位。</p>
           </div>
         </details>
         <details>
-          <summary>清理后台后过一会儿不跳广告了怎么办？</summary>
+          <summary>开启「自绘广告本地识别（OCR 兜底）」会一直截屏、保存图片或很占内存吗？</summary>
           <div class="faq-body">
-            请打开「清屏 → 设置 → 保活体检」，确认 4 项是否均为“已开启/已确认”，并检查手机最近任务列表里「清屏」卡片右上角是否带锁图标。若系统弹出“无障碍服务异常”，重新在系统无障碍中关闭再打开一次即可恢复。
+            <p>不会。该功能默认关闭，仅在 Android 11 及以上系统可用。开启后也只在第一层无障碍未命中、且处于进入应用后的 7 秒开屏保护窗内短暂采样（最多 3 帧），日常浏览绝不截屏。</p>
+            <p>每一帧画面都在内存中处理完毕并立即回收（<code>recycle</code>），绝不写入相册、本地文件、日志或数据库；离线模型在闲置 2 分钟或关闭服务时会自动卸载释放内存。</p>
           </div>
         </details>
         <details>
-          <summary>为什么在统计页里看到某些已卸载的应用没有彩色图标？</summary>
+          <summary>覆盖升级后，为什么提示“无障碍截屏能力尚未激活”？</summary>
           <div class="faq-body">
-            应用图标实时读取自手机系统，如果某个应用事后被卸载了，系统里已不再保留它的图标，清屏会自动用一个干净的首字母方块代替，不影响原有统计数字。
+            <p>部分安卓系统在应用覆盖升级安装后，不会立即把新的无障碍能力标志刷新给正在运行的服务，此时清屏会自动平滑回退到第一层无障碍识别。只需按界面提示进入系统无障碍设置，关闭再重新开启一次「清屏」即可激活。</p>
           </div>
         </details>
         <details>
-          <summary>「自绘广告本地识别（OCR 兜底）」会一直截屏或保存图片吗？覆盖升级后不生效怎么办？</summary>
+          <summary>使用 Shizuku 或 ADB 授权自动重连后，以后必须一直开着 Shizuku 或连着电脑吗？</summary>
           <div class="faq-body">
-            不会。该功能默认关闭且仅在 Android 11 及以上设备可用，开启后也只在第一层无障碍未命中且处于进入应用后的 7 秒开屏窗口内短暂采样（最多 3 帧），绝不在日常浏览中持续截屏。画面只在内存中分析并立即回收释放，不保存到相册或本地文件，且应用零联网权限。若是旧版本覆盖升级安装，系统可能尚未激活无障碍取帧能力（此时会自动回退为无障碍识别），在系统无障碍中关闭再重新开启一次「清屏」即可生效。
+            <p>不需要。<code>WRITE_SECURE_SETTINGS</code> 属于系统持久化权限，授权成功一次后就会一直保留在系统中——拔掉电脑数据线、停止或关闭 Shizuku、甚至重启手机后依然有效（只有彻底卸载清屏后重装才需要重新授权）。</p>
           </div>
         </details>
         <details>
-          <summary>清屏耗电吗？会读取我的聊天记录吗？</summary>
+          <summary>为什么某个应用刚切换时被拉回了，或者我不想让清屏管某个应用？</summary>
           <div class="faq-body">
-            清屏采用纯事件驱动，不在后台轮询扫描，且对开屏跳过做了启动保护窗限制，日常耗电极低。同时清屏没有任何网络权限、也关闭了云端自动备份，且不会对微信/支付宝等应用保存或上传任何界面内容。
+            <p>正常选图、选文件、系统弹窗和返回聊天均不应触发拉回。如果极少数应用在刚打开前几秒存在特殊的内部跳页逻辑导致误拉回，你可以：1）在首页将「开屏误触保护窗」从 4 秒调短为 <strong>2 秒</strong>；2）前往「设置 → 应用白名单」将该应用加入白名单；3）或直接在首页关闭「误触跳转拦截与拉回」，仅保留开屏跳过。</p>
+          </div>
+        </details>
+        <details>
+          <summary>为什么统计页里某个应用的图标变成了字母方块？</summary>
+          <div class="faq-body">
+            <p>应用图标实时读取自手机系统，不会额外缓存图标文件。如果该应用后续被你卸载了，系统已不再保留其图标，清屏会自动显示简洁的首字母占位块，历史统计记录不受影响。</p>
           </div>
         </details>
       </div>
     </section>
 
+    <!-- 06 版本说明 -->
+    <section id="changelog">
+      <div class="section-head">
+        <div class="section-kicker">06 / RELEASE NOTES</div>
+        <h2>版本说明</h2>
+      </div>
+
+      <div class="card">
+        <div class="release-block">
+          <div class="release-head">
+            <span class="release-ver">v1.0.6</span>
+            <span class="pill cobalt">当前版本</span>
+          </div>
+          <ul class="clean-list">
+            <li><strong>无障碍断连提示与自动重连自愈（可选）：</strong>首页新增“已授权但已断连”明确引导卡片；设置页新增「断连自动重连（高级 · 可选）」，支持通过 Shizuku 无线调试免电脑一键授权或电脑 ADB 单次授权 <code>WRITE_SECURE_SETTINGS</code>。仅在开关保持开启且服务断连时触发重连，严格保留其它无障碍服务，绝不越权开启，不新增网络权限。</li>
+            <li><strong>14 款实测应用开屏规则与描边按钮升级：</strong>补充 14 款实测应用的开屏场景覆盖，增强对右下角独立跳过、半透明/白描边/暗底胶囊按钮及官方自推活动倒计时的识别与防误触门控。</li>
+            <li><strong>资源回收与内存控制收紧：</strong>收紧无障碍节点、本地 OCR 取帧 Buffer/Bitmap 与生命周期回调的及时释放与注销；本地 OCR 模型闲置 2 分钟或关闭服务时自动卸载释放内存，降低长驻运行开销。</li>
+          </ul>
+        </div>
+
+        <div class="release-block">
+          <div class="release-head">
+            <span class="release-ver">v1.0.5</span>
+            <span class="pill">历史里程碑</span>
+          </div>
+          <ul class="clean-list">
+            <li><strong>新增第二层本地离线 OCR 兜底（Android 11+，默认关闭）：</strong>在无障碍未命中且处于 7 秒开屏保护窗内短暂采样（最多 3 帧），结合文字、按钮轮廓与广告证据多重门控，画面仅驻留内存用完即释放；单应用明细新增「本地OCR跳过」标记。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
     <footer>
-      <span>清屏（com.qingping.app）· 使用说明</span>
-      <span>纯离线本地文档 · 无需联网即可浏览或打印</span>
+      <span>清屏（<code>com.qingping.app</code>）· v1.0.6 功能与使用说明</span>
+      <span>单文件离线文档 · 无外部依赖 · 支持手机/电脑阅读与直接打印</span>
     </footer>
-  </div>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script>
     (function () {
-      // 品牌保活标签切换
-      var buttons = document.querySelectorAll('.tab-btn');
-      var panels = document.querySelectorAll('.tab-panel');
-      buttons.forEach(function (btn) {
+      // 1. 轻提示工具
+      var toastEl = document.getElementById('toast');
+      var toastTimer = null;
+      function showToast(msg) {
+        if (!toastEl) return;
+        toastEl.textContent = msg;
+        toastEl.classList.add('show');
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () {
+          toastEl.classList.remove('show');
+        }, 2200);
+      }
+
+      // 2. 原生 JS 一键复制命令（兼容 file:// 离线协议）
+      function fallbackCopy(text) {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-9999px';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        var ok = false;
+        try {
+          ok = document.execCommand('copy');
+        } catch (e) {
+          ok = false;
+        }
+        document.body.removeChild(ta);
+        return ok;
+      }
+
+      var copyButtons = document.querySelectorAll('[data-copy-target]');
+      copyButtons.forEach(function (btn) {
         btn.addEventListener('click', function () {
-          var target = btn.getAttribute('data-tab');
-          buttons.forEach(function (b) { b.classList.remove('active'); });
-          panels.forEach(function (p) { p.classList.remove('active'); });
-          btn.classList.add('active');
-          var activePanel = document.getElementById('tab-' + target);
-          if (activePanel) activePanel.classList.add('active');
+          var targetId = btn.getAttribute('data-copy-target');
+          var targetEl = document.getElementById(targetId);
+          if (!targetEl) return;
+          var text = (targetEl.textContent || '').trim();
+          if (!text) return;
+
+          function onSuccess() {
+            var origin = btn.getAttribute('data-origin-label') || btn.textContent;
+            btn.setAttribute('data-origin-label', origin);
+            btn.textContent = '已复制';
+            btn.classList.add('copied');
+            showToast('已复制 ADB 授权命令');
+            setTimeout(function () {
+              btn.textContent = origin;
+              btn.classList.remove('copied');
+            }, 2000);
+          }
+
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            navigator.clipboard.writeText(text).then(onSuccess, function () {
+              if (fallbackCopy(text)) {
+                onSuccess();
+              } else {
+                showToast('复制失败，请手动长按或框选命令复制');
+              }
+            });
+          } else if (fallbackCopy(text)) {
+            onSuccess();
+          } else {
+            showToast('复制失败，请手动长按或框选命令复制');
+          }
         });
       });
 
-      // 交互式保活自查清单
+      // 3. 手机品牌保活指引标签切换
+      var tabButtons = document.querySelectorAll('.tab-btn');
+      var tabPanels = document.querySelectorAll('.tab-panel');
+      tabButtons.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var target = btn.getAttribute('data-tab');
+          tabButtons.forEach(function (b) {
+            var isCurrent = b === btn;
+            b.classList.toggle('active', isCurrent);
+            b.setAttribute('aria-selected', isCurrent ? 'true' : 'false');
+          });
+          tabPanels.forEach(function (panel) {
+            panel.classList.toggle('active', panel.id === 'tab-' + target);
+          });
+        });
+      });
+
+      // 4. 交互式保活配置自查清单
       var checks = document.querySelectorAll('.ka-check');
       var scoreEl = document.getElementById('check-score');
-      function updateScore() {
-        var count = 0;
+      function updateChecklist() {
+        var done = 0;
         checks.forEach(function (cb) {
           var row = cb.closest('.check-row');
           if (cb.checked) {
-            count++;
+            done++;
             if (row) row.classList.add('done');
           } else if (row) {
             row.classList.remove('done');
           }
         });
-        scoreEl.textContent = count === checks.length
-          ? '已完成 ' + count + ' / ' + checks.length + ' · 保活已就绪'
-          : '已完成 ' + count + ' / ' + checks.length;
+        if (scoreEl) {
+          var allDone = done === checks.length;
+          scoreEl.textContent = allDone
+            ? '已完成 ' + done + ' / ' + checks.length + ' · 保活已就绪'
+            : '已完成 ' + done + ' / ' + checks.length;
+          scoreEl.classList.toggle('complete', allDone);
+        }
       }
       checks.forEach(function (cb) {
-        cb.addEventListener('change', updateScore);
+        cb.addEventListener('change', updateChecklist);
       });
     })();
   </script>

@@ -43,6 +43,15 @@ object PixelButtonShapeAnalyzer {
     private const val PROGRESS_RING_ACCENT_MIN_CHROMA = 65
     private const val PROGRESS_RING_ACCENT_MIN_COLOR_DIST = 38f
     private const val PROGRESS_RING_ACCENT_MIN_SEGMENT_DIST = 28f
+    private const val OUTLINED_MAX_BG_CONTRAST = 1.25f
+    private const val OUTLINED_MAX_BG_DIST = 24f
+    private const val OUTLINED_MIN_RIDGE_DIST = 12f
+    private const val OUTLINED_MIN_STROKE_DIST = 11f
+    private const val OUTLINED_MAX_OUTER_DIST = 18f
+    private const val OUTLINED_MAX_RIDGE_THICKNESS = 7
+    private const val OUTLINED_MIN_STROKE_CONTINUITY = 0.55f
+    private const val OUTLINED_MIN_INTERIOR_UNIFORMITY = 0.72f
+    private const val OUTLINED_MIN_REPORTED_CONTRAST = 1.60f
 
     private val EMPTY_EVIDENCE = ButtonShapeEvidence(
         shapeKind = ButtonShapeKind.NONE,
@@ -152,7 +161,22 @@ object PixelButtonShapeAnalyzer {
             outerBg.r, outerBg.g, outerBg.b,
             fillColor.r, fillColor.g, fillColor.b
         )
+        val eligibleForOutlined = rawContrast < OUTLINED_MAX_BG_CONTRAST && bgFillDist < OUTLINED_MAX_BG_DIST
         if (rawContrast < MIN_PRELIMINARY_CONTRAST && bgFillDist < MIN_PRELIMINARY_COLOR_DIST) {
+            if (eligibleForOutlined) {
+                detectOutlinedContainer(
+                    pixels = pixels,
+                    roiWidth = roiWidth,
+                    roiHeight = roiHeight,
+                    textRect = clampedText,
+                    fill = fillColor,
+                    outerBg = outerBg,
+                    roiOffsetX = roiOffsetX,
+                    roiOffsetY = roiOffsetY,
+                    bitmapWidth = bitmapWidth,
+                    bitmapHeight = bitmapHeight
+                )?.let { return it }
+            }
             return noButton(contrastRatio = rawContrast)
         }
 
@@ -179,6 +203,20 @@ object PixelButtonShapeAnalyzer {
                 bitmapHeight = bitmapHeight
             )
         ) {
+            if (eligibleForOutlined) {
+                detectOutlinedContainer(
+                    pixels = pixels,
+                    roiWidth = roiWidth,
+                    roiHeight = roiHeight,
+                    textRect = clampedText,
+                    fill = fillColor,
+                    outerBg = outerBg,
+                    roiOffsetX = roiOffsetX,
+                    roiOffsetY = roiOffsetY,
+                    bitmapWidth = bitmapWidth,
+                    bitmapHeight = bitmapHeight
+                )?.let { return it }
+            }
             return noButton(contrastRatio = rawContrast)
         }
 
@@ -233,6 +271,20 @@ object PixelButtonShapeAnalyzer {
             interiorUniformity < MIN_INTERIOR_UNIFORMITY ||
             edgeContinuity < MIN_EDGE_CONTINUITY
         ) {
+            if (eligibleForOutlined) {
+                detectOutlinedContainer(
+                    pixels = pixels,
+                    roiWidth = roiWidth,
+                    roiHeight = roiHeight,
+                    textRect = clampedText,
+                    fill = fillColor,
+                    outerBg = outerBg,
+                    roiOffsetX = roiOffsetX,
+                    roiOffsetY = roiOffsetY,
+                    bitmapWidth = bitmapWidth,
+                    bitmapHeight = bitmapHeight
+                )?.let { return it }
+            }
             return noButton(
                 contrastRatio = rawContrast,
                 interiorUniformity = interiorUniformity,
@@ -289,6 +341,449 @@ object PixelButtonShapeAnalyzer {
             containerBounds = containerScreenBounds,
             hasProgressRing = hasProgressRing
         )
+    }
+
+    /**
+     * Detects an outlined/stroked container whose interior fill matches the surrounding background
+     * (e.g., white pill with thin gray border on a white footer, or dark pill with light outline on
+     * a dark background). Plain text without a continuous enclosing border ridge returns null.
+     */
+    private fun detectOutlinedContainer(
+        pixels: IntArray,
+        roiWidth: Int,
+        roiHeight: Int,
+        textRect: OcrRect,
+        fill: RgbColor,
+        outerBg: RgbColor,
+        roiOffsetX: Int,
+        roiOffsetY: Int,
+        bitmapWidth: Int,
+        bitmapHeight: Int
+    ): ButtonShapeEvidence? {
+        val offsets = floatArrayOf(-0.25f, -0.125f, 0f, 0.125f, 0.25f)
+        val leftHits = IntArray(offsets.size)
+        val rightHits = IntArray(offsets.size)
+        val topHits = IntArray(offsets.size)
+        val bottomHits = IntArray(offsets.size)
+        val thicknesses = IntArray(offsets.size * 4)
+        var leftCount = 0
+        var rightCount = 0
+        var topCount = 0
+        var bottomCount = 0
+        var thicknessCount = 0
+
+        val maxHorizScan = max(textRect.width, 80)
+        val maxVertScan = max(textRect.height * 2, 60)
+
+        for (i in offsets.indices) {
+            val scanY = (textRect.centerY + (textRect.height * offsets[i]).roundToInt())
+                .coerceIn(0, roiHeight - 1)
+
+            findBorderRidgeAlongRay(
+                pixels = pixels,
+                roiWidth = roiWidth,
+                roiHeight = roiHeight,
+                startX = textRect.left - 1,
+                startY = scanY,
+                dx = -1,
+                dy = 0,
+                maxSteps = min(textRect.left, maxHorizScan),
+                fill = fill,
+                outerBg = outerBg
+            )?.let { hit ->
+                leftHits[leftCount++] = textRect.left - 1 - hit.outerStep
+                thicknesses[thicknessCount++] = hit.thickness
+            }
+
+            findBorderRidgeAlongRay(
+                pixels = pixels,
+                roiWidth = roiWidth,
+                roiHeight = roiHeight,
+                startX = textRect.right,
+                startY = scanY,
+                dx = 1,
+                dy = 0,
+                maxSteps = min(roiWidth - textRect.right, maxHorizScan),
+                fill = fill,
+                outerBg = outerBg
+            )?.let { hit ->
+                rightHits[rightCount++] = textRect.right + hit.outerStep + 1
+                thicknesses[thicknessCount++] = hit.thickness
+            }
+
+            val scanX = (textRect.centerX + (textRect.width * offsets[i]).roundToInt())
+                .coerceIn(0, roiWidth - 1)
+
+            findBorderRidgeAlongRay(
+                pixels = pixels,
+                roiWidth = roiWidth,
+                roiHeight = roiHeight,
+                startX = scanX,
+                startY = textRect.top - 1,
+                dx = 0,
+                dy = -1,
+                maxSteps = min(textRect.top, maxVertScan),
+                fill = fill,
+                outerBg = outerBg
+            )?.let { hit ->
+                topHits[topCount++] = textRect.top - 1 - hit.outerStep
+                thicknesses[thicknessCount++] = hit.thickness
+            }
+
+            findBorderRidgeAlongRay(
+                pixels = pixels,
+                roiWidth = roiWidth,
+                roiHeight = roiHeight,
+                startX = scanX,
+                startY = textRect.bottom,
+                dx = 0,
+                dy = 1,
+                maxSteps = min(roiHeight - textRect.bottom, maxVertScan),
+                fill = fill,
+                outerBg = outerBg
+            )?.let { hit ->
+                bottomHits[bottomCount++] = textRect.bottom + hit.outerStep + 1
+                thicknesses[thicknessCount++] = hit.thickness
+            }
+        }
+
+        if (leftCount < 3 || rightCount < 3 || topCount < 3 || bottomCount < 3) {
+            return null
+        }
+
+        val containerInRoi = OcrRect(
+            left = min(textRect.left, medianInt(leftHits, leftCount)).coerceIn(0, roiWidth - 1),
+            top = min(textRect.top, medianInt(topHits, topCount)).coerceIn(0, roiHeight - 1),
+            right = max(textRect.right, medianInt(rightHits, rightCount)).coerceIn(1, roiWidth),
+            bottom = max(textRect.bottom, medianInt(bottomHits, bottomCount)).coerceIn(1, roiHeight)
+        )
+
+        if (!isCompactContainer(
+                container = containerInRoi,
+                textRect = textRect,
+                roiWidth = roiWidth,
+                roiHeight = roiHeight,
+                roiOffsetX = roiOffsetX,
+                roiOffsetY = roiOffsetY,
+                bitmapWidth = bitmapWidth,
+                bitmapHeight = bitmapHeight
+            )
+        ) {
+            return null
+        }
+
+        val cornerMetrics = inspectOutlinedCorners(
+            pixels = pixels,
+            roiWidth = roiWidth,
+            container = containerInRoi,
+            fill = fill,
+            outerBg = outerBg
+        )
+
+        val medianThickness = if (thicknessCount > 0) {
+            medianInt(thicknesses, thicknessCount).coerceIn(1, OUTLINED_MAX_RIDGE_THICKNESS)
+        } else {
+            2
+        }
+        val innerRect = OcrRect(
+            left = (containerInRoi.left + medianThickness).coerceAtMost(containerInRoi.centerX),
+            top = (containerInRoi.top + medianThickness).coerceAtMost(containerInRoi.centerY),
+            right = (containerInRoi.right - medianThickness).coerceAtLeast(containerInRoi.centerX + 1),
+            bottom = (containerInRoi.bottom - medianThickness).coerceAtLeast(containerInRoi.centerY + 1)
+        )
+        val interiorUniformity = if (innerRect.width >= 4 && innerRect.height >= 4) {
+            computeInteriorUniformity(
+                pixels = pixels,
+                roiWidth = roiWidth,
+                container = innerRect,
+                textRect = textRect,
+                fill = fill,
+                fillTolerance = 22f,
+                cornerRadius = (cornerMetrics.estimatedRadius - medianThickness).coerceAtLeast(0f)
+            )
+        } else {
+            0f
+        }
+
+        val perimeterMetrics = measureOutlinedPerimeter(
+            pixels = pixels,
+            roiWidth = roiWidth,
+            roiHeight = roiHeight,
+            container = containerInRoi,
+            textRect = textRect,
+            fill = fill,
+            cornerRadius = cornerMetrics.estimatedRadius
+        )
+
+        val strokeContinuity = perimeterMetrics.strokeContinuity
+        if (strokeContinuity < OUTLINED_MIN_STROKE_CONTINUITY ||
+            interiorUniformity < OUTLINED_MIN_INTERIOR_UNIFORMITY
+        ) {
+            return null
+        }
+
+        val aspectRatio = containerInRoi.width.toFloat() / containerInRoi.height.toFloat()
+        val shapeKind = classifyShape(
+            aspectRatio = aspectRatio,
+            roundedCornerCount = cornerMetrics.roundedCornerCount,
+            radiusRatio = cornerMetrics.radiusRatio,
+            interiorUniformity = interiorUniformity,
+            edgeContinuity = strokeContinuity
+        )
+        if (shapeKind == ButtonShapeKind.NONE) {
+            return null
+        }
+
+        val containerScreenBounds = OcrRect(
+            left = containerInRoi.left + roiOffsetX,
+            top = containerInRoi.top + roiOffsetY,
+            right = containerInRoi.right + roiOffsetX,
+            bottom = containerInRoi.bottom + roiOffsetY
+        )
+
+        return ButtonShapeEvidence(
+            shapeKind = shapeKind,
+            hasDistinctContainer = true,
+            contrastRatio = max(OUTLINED_MIN_REPORTED_CONTRAST, perimeterMetrics.borderContrast),
+            interiorUniformity = interiorUniformity,
+            edgeContinuity = strokeContinuity,
+            containerBounds = containerScreenBounds,
+            hasProgressRing = false
+        )
+    }
+
+    private fun findBorderRidgeAlongRay(
+        pixels: IntArray,
+        roiWidth: Int,
+        roiHeight: Int,
+        startX: Int,
+        startY: Int,
+        dx: Int,
+        dy: Int,
+        maxSteps: Int,
+        fill: RgbColor,
+        outerBg: RgbColor
+    ): RidgeHit? {
+        if (maxSteps <= 1) return null
+        var step = 0
+        while (step < maxSteps) {
+            val x = startX + dx * step
+            val y = startY + dy * step
+            if (x !in 0 until roiWidth || y !in 0 until roiHeight) return null
+            val argb = pixels[y * roiWidth + x]
+            val distFill = rgbDistance(argb, fill)
+            val distOuter = rgbDistance(argb, outerBg)
+            if (distFill >= OUTLINED_MIN_RIDGE_DIST && distOuter >= OUTLINED_MIN_RIDGE_DIST) {
+                var endStep = step
+                while (endStep + 1 < maxSteps && (endStep - step + 1) <= OUTLINED_MAX_RIDGE_THICKNESS) {
+                    val nx = startX + dx * (endStep + 1)
+                    val ny = startY + dy * (endStep + 1)
+                    if (nx !in 0 until roiWidth || ny !in 0 until roiHeight) break
+                    val nextArgb = pixels[ny * roiWidth + nx]
+                    if (rgbDistance(nextArgb, fill) >= OUTLINED_MIN_STROKE_DIST &&
+                        rgbDistance(nextArgb, outerBg) >= OUTLINED_MIN_STROKE_DIST
+                    ) {
+                        endStep++
+                    } else {
+                        break
+                    }
+                }
+                val thickness = endStep - step + 1
+                if (thickness > OUTLINED_MAX_RIDGE_THICKNESS) {
+                    return null
+                }
+                // Verify thin ridge returns to outer background within 1..3px outside the stroke
+                var returnsToOuter = false
+                for (after in 1..3) {
+                    val ox = startX + dx * (endStep + after)
+                    val oy = startY + dy * (endStep + after)
+                    if (ox !in 0 until roiWidth || oy !in 0 until roiHeight) break
+                    if (rgbDistance(pixels[oy * roiWidth + ox], outerBg) <= OUTLINED_MAX_OUTER_DIST) {
+                        returnsToOuter = true
+                        break
+                    }
+                }
+                if (returnsToOuter) {
+                    return RidgeHit(outerStep = endStep, thickness = thickness)
+                }
+                return null
+            }
+            step++
+        }
+        return null
+    }
+
+    private fun inspectOutlinedCorners(
+        pixels: IntArray,
+        roiWidth: Int,
+        container: OcrRect,
+        fill: RgbColor,
+        outerBg: RgbColor
+    ): CornerMetrics {
+        val minDim = min(container.width, container.height)
+        val halfMinDim = minDim / 2f
+        val maxSteps = (minDim * 0.36f).roundToInt().coerceAtLeast(1)
+
+        val startsX = intArrayOf(container.left, container.right - 1, container.left, container.right - 1)
+        val startsY = intArrayOf(container.top, container.top, container.bottom - 1, container.bottom - 1)
+        val dirsX = intArrayOf(1, -1, 1, -1)
+        val dirsY = intArrayOf(1, 1, -1, -1)
+
+        val cutouts = IntArray(4)
+        var roundedCornerCount = 0
+
+        for (c in 0 until 4) {
+            val sx = startsX[c]
+            val sy = startsY[c]
+            var firstStrokeStep = maxSteps
+            for (step in 0..maxSteps) {
+                val px = sx + dirsX[c] * step
+                val py = sy + dirsY[c] * step
+                val argb = pixels[py * roiWidth + px]
+                if (rgbDistance(argb, fill) >= OUTLINED_MIN_STROKE_DIST &&
+                    rgbDistance(argb, outerBg) >= OUTLINED_MIN_STROKE_DIST
+                ) {
+                    firstStrokeStep = step
+                    break
+                }
+            }
+            if (firstStrokeStep >= 2) {
+                roundedCornerCount++
+            }
+            cutouts[c] = firstStrokeStep
+        }
+
+        val medianCutout = medianInt(cutouts, 4)
+        val estimatedRadius = if (medianCutout <= 0) {
+            0f
+        } else {
+            ((medianCutout - 0.5f) / DIAG_RADIUS_FACTOR).coerceIn(0f, halfMinDim)
+        }
+        val radiusRatio = if (halfMinDim > 0f) (estimatedRadius / halfMinDim).coerceIn(0f, 1f) else 0f
+
+        return CornerMetrics(
+            roundedCornerCount = roundedCornerCount,
+            estimatedRadius = estimatedRadius,
+            radiusRatio = radiusRatio
+        )
+    }
+
+    private fun measureOutlinedPerimeter(
+        pixels: IntArray,
+        roiWidth: Int,
+        roiHeight: Int,
+        container: OcrRect,
+        textRect: OcrRect,
+        fill: RgbColor,
+        cornerRadius: Float
+    ): OutlinedPerimeterMetrics {
+        val x0 = container.left.toFloat()
+        val x1 = (container.right - 1).toFloat()
+        val y0 = container.top.toFloat()
+        val y1 = (container.bottom - 1).toFloat()
+        val w = (x1 - x0).coerceAtLeast(1f)
+        val h = (y1 - y0).coerceAtLeast(1f)
+        val r = cornerRadius.coerceIn(0f, min(w, h) / 2f)
+
+        val topLen = (w - 2f * r).coerceAtLeast(0f)
+        val sideLen = (h - 2f * r).coerceAtLeast(0f)
+        val arcLen = (PI.toFloat() * 0.5f) * r
+        val totalPerimeter = 2f * topLen + 2f * sideLen + 4f * arcLen
+        if (totalPerimeter <= 1f) return OutlinedPerimeterMetrics(0f, 1f)
+
+        var validProbes = 0
+        var hitProbes = 0
+        val contrasts = FloatArray(PERIMETER_PROBE_COUNT)
+
+        for (i in 0 until PERIMETER_PROBE_COUNT) {
+            val s = (i + 0.5f) * totalPerimeter / PERIMETER_PROBE_COUNT
+            val px: Float
+            val py: Float
+            val nx: Float
+            val ny: Float
+
+            if (s < topLen) {
+                px = x0 + r + s
+                py = y0
+                nx = 0f
+                ny = -1f
+            } else if (s < topLen + arcLen) {
+                val angle = -PI.toFloat() * 0.5f + ((s - topLen) / arcLen) * (PI.toFloat() * 0.5f)
+                nx = cos(angle)
+                ny = sin(angle)
+                px = (x1 - r) + nx * r
+                py = (y0 + r) + ny * r
+            } else if (s < topLen + arcLen + sideLen) {
+                px = x1
+                py = y0 + r + (s - topLen - arcLen)
+                nx = 1f
+                ny = 0f
+            } else if (s < topLen + 2f * arcLen + sideLen) {
+                val angle = ((s - topLen - arcLen - sideLen) / arcLen) * (PI.toFloat() * 0.5f)
+                nx = cos(angle)
+                ny = sin(angle)
+                px = (x1 - r) + nx * r
+                py = (y1 - r) + ny * r
+            } else if (s < 2f * topLen + 2f * arcLen + sideLen) {
+                px = x1 - r - (s - topLen - 2f * arcLen - sideLen)
+                py = y1
+                nx = 0f
+                ny = 1f
+            } else if (s < 2f * topLen + 3f * arcLen + sideLen) {
+                val angle = PI.toFloat() * 0.5f +
+                    ((s - 2f * topLen - 2f * arcLen - sideLen) / arcLen) * (PI.toFloat() * 0.5f)
+                nx = cos(angle)
+                ny = sin(angle)
+                px = (x0 + r) + nx * r
+                py = (y1 - r) + ny * r
+            } else if (s < 2f * topLen + 3f * arcLen + 2f * sideLen) {
+                px = x0
+                py = y1 - r - (s - 2f * topLen - 3f * arcLen - sideLen)
+                nx = -1f
+                ny = 0f
+            } else {
+                val d = (s - 2f * topLen - 3f * arcLen - 2f * sideLen).coerceIn(0f, arcLen)
+                val angle = PI.toFloat() + (if (arcLen > 0f) (d / arcLen) * (PI.toFloat() * 0.5f) else 0f)
+                nx = cos(angle)
+                ny = sin(angle)
+                px = (x0 + r) + nx * r
+                py = (y0 + r) + ny * r
+            }
+
+            val bxi = px.roundToInt()
+            val byi = py.roundToInt()
+            if (bxi !in 0 until roiWidth || byi !in 0 until roiHeight) {
+                continue
+            }
+            validProbes++
+
+            var bestProbeContrast = 0f
+            for (dr in -3..3) {
+                val sx = (px + nx * dr).roundToInt()
+                val sy = (py + ny * dr).roundToInt()
+                if (sx !in 0 until roiWidth || sy !in 0 until roiHeight) continue
+                if (sx in textRect.left until textRect.right && sy in textRect.top until textRect.bottom) {
+                    continue
+                }
+                val argb = pixels[sy * roiWidth + sx]
+                val distFill = rgbDistance(argb, fill)
+                if (distFill >= OUTLINED_MIN_STROKE_DIST) {
+                    val lumContrast = luminanceContrast(pixelLuminance(argb), fill.luminance)
+                    val chromaContrast = 1f + (distFill / 38f).coerceAtMost(4.5f)
+                    bestProbeContrast = max(bestProbeContrast, max(lumContrast, chromaContrast))
+                }
+            }
+            if (bestProbeContrast > 0f) {
+                contrasts[hitProbes++] = bestProbeContrast
+            }
+        }
+
+        if (validProbes < MIN_VALID_PERIMETER_PROBES || hitProbes == 0) {
+            return OutlinedPerimeterMetrics(0f, 1f)
+        }
+        val strokeContinuity = hitProbes.toFloat() / validProbes.toFloat()
+        val medianContrast = medianFloat(contrasts, hitProbes)
+        return OutlinedPerimeterMetrics(strokeContinuity, medianContrast)
     }
 
     private fun sampleOuterRingMedian(
@@ -1032,5 +1527,15 @@ object PixelButtonShapeAnalyzer {
         val roundedCornerCount: Int,
         val estimatedRadius: Float,
         val radiusRatio: Float
+    )
+
+    private data class RidgeHit(
+        val outerStep: Int,
+        val thickness: Int
+    )
+
+    private data class OutlinedPerimeterMetrics(
+        val strokeContinuity: Float,
+        val borderContrast: Float
     )
 }

@@ -810,4 +810,214 @@ class OcrFallbackEngineTest {
         assertTrue("Overlapping 一键免广告 must veto 跳过3s, got $overlappingDecision", overlappingDecision is OcrMatchDecision.NoAction)
         assertEquals("dangerous_adjacent_commercial_text", (overlappingDecision as OcrMatchDecision.NoAction).reason)
     }
+
+    @Test
+    fun youdaoHybridBottomRightOutlinedPillAndMalaysiaShakeAdMatchWithoutTouchingVip() {
+        // Ad A: Youdao Dictionary — top-right "VIP去广告>", lower-center "向上滑动" + "前往详情页面或第三方应用",
+        // bottom-right white pill with gray border "3 跳过"
+        val vipBlock = OcrTextBlock(id = 1, text = "VIP去广告>", bounds = OcrRect(790, 100, 1030, 155))
+        val swipeBlock = OcrTextBlock(id = 2, text = "向上滑动", bounds = OcrRect(420, 1730, 660, 1785))
+        val destBlock = OcrTextBlock(id = 3, text = "前往详情页面或第三方应用", bounds = OcrRect(210, 1805, 870, 1860))
+        val brandBlock = OcrTextBlock(id = 4, text = "网易有道词典", bounds = OcrRect(360, 2120, 720, 2185))
+        val skipText = OcrTextBlock(id = 5, text = "3 跳过", bounds = OcrRect(860, 2125, 995, 2175))
+        val skipContainer = OcrRect(835, 2110, 1020, 2190)
+
+        assertTrue(engine.hasStrongAdDisclosure(listOf(vipBlock, swipeBlock, destBlock, brandBlock, skipText)))
+
+        val youdaoDecision = engine.evaluate(
+            context(
+                blocks = listOf(vipBlock, swipeBlock, destBlock, brandBlock, skipText),
+                shapes = mapOf(5 to strongShape(ButtonShapeKind.PILL, skipContainer))
+            )
+        )
+        assertTrue("Expected TapTarget for Youdao bottom-right 3 跳过, got $youdaoDecision", youdaoDecision is OcrMatchDecision.TapTarget)
+        val youdaoTap = youdaoDecision as OcrMatchDecision.TapTarget
+        assertEquals(5, youdaoTap.matchedBlockId)
+        assertEquals(skipContainer.centerX, youdaoTap.tapX)
+        assertEquals(skipContainer.centerY, youdaoTap.tapY)
+
+        // VIP alone must never be clicked
+        val vipOnlyDecision = engine.evaluate(
+            context(
+                blocks = listOf(vipBlock, swipeBlock, destBlock, brandBlock),
+                shapes = mapOf(1 to strongShape(ButtonShapeKind.PILL, OcrRect(780, 90, 1040, 165)))
+            )
+        )
+        assertTrue("VIP去广告 must never be tapped, got $vipOnlyDecision", vipOnlyDecision is OcrMatchDecision.NoAction)
+
+        // Ad C: Malaysia Airlines — top-right "VIP去广告>", lower-center "摇动手机" + "前往详情页面或第三方应用",
+        // bottom-right dark navy pill "2 跳过" (works with strong pill AND dark/blended fallback)
+        val shakeBlock = OcrTextBlock(id = 10, text = "摇动手机", bounds = OcrRect(420, 1730, 660, 1785))
+        val malaysiaSkip = OcrTextBlock(id = 11, text = "2 跳过", bounds = OcrRect(860, 2120, 995, 2170))
+        val malaysiaBlocks = listOf(vipBlock, shakeBlock, destBlock, malaysiaSkip)
+
+        val malaysiaStrong = engine.evaluate(
+            context(
+                blocks = malaysiaBlocks,
+                shapes = mapOf(11 to strongShape(ButtonShapeKind.PILL, OcrRect(835, 2105, 1020, 2185)))
+            )
+        )
+        assertTrue("Expected TapTarget for Malaysia ad with strong pill, got $malaysiaStrong", malaysiaStrong is OcrMatchDecision.TapTarget)
+        assertEquals(11, (malaysiaStrong as OcrMatchDecision.TapTarget).matchedBlockId)
+
+        val malaysiaBlended = engine.evaluate(
+            context(
+                blocks = malaysiaBlocks,
+                shapes = mapOf(11 to weakShape(ButtonShapeKind.NONE))
+            )
+        )
+        assertTrue("Expected TapTarget for Malaysia dark/blended pill, got $malaysiaBlended", malaysiaBlended is OcrMatchDecision.TapTarget)
+        assertTrue((malaysiaBlended as OcrMatchDecision.TapTarget).evidenceTags.contains("dark_or_blended_skip_countdown"))
+    }
+
+    @Test
+    fun bilibiliBottomRightDarkBlendedSkipMatchesWithLowerHalfSwipeUpAndRejectsWithTabs() {
+        // Ad B: Bilibili — lower-center "向上滑动" + "上B站看跨年晚会", bottom-left "bilibili",
+        // bottom-right dark translucent pill "跳过 5" blended onto dark background (weak shape)
+        val swipeUp = OcrTextBlock(id = 1, text = "向上滑动", bounds = OcrRect(420, 1740, 660, 1795))
+        val subtitle = OcrTextBlock(id = 2, text = "上B站看跨年晚会", bounds = OcrRect(290, 1815, 790, 1875))
+        val brand = OcrTextBlock(id = 3, text = "bilibili", bounds = OcrRect(48, 2120, 240, 2185))
+        val skip = OcrTextBlock(id = 4, text = "跳过 5", bounds = OcrRect(855, 2120, 1005, 2175))
+
+        val decision = engine.evaluate(
+            context(
+                blocks = listOf(swipeUp, subtitle, brand, skip),
+                shapes = mapOf(4 to weakShape(ButtonShapeKind.NONE))
+            )
+        )
+        assertTrue("Expected TapTarget for Bilibili dark blended bottom-right 跳过 5, got $decision", decision is OcrMatchDecision.TapTarget)
+        val tap = decision as OcrMatchDecision.TapTarget
+        assertEquals(4, tap.matchedBlockId)
+        assertTrue(tap.evidenceTags.contains("dark_or_blended_skip_countdown"))
+        assertTrue(tap.evidenceTags.contains("ocr_ad_disclosure"))
+
+        // With normal app tab bar ("首页"/"我的") -> lower-half "向上滑动" must NOT trigger
+        val withTabs = engine.evaluate(
+            context(
+                blocks = listOf(
+                    swipeUp,
+                    subtitle,
+                    skip,
+                    OcrTextBlock(id = 5, text = "首页", bounds = OcrRect(60, 2240, 180, 2320)),
+                    OcrTextBlock(id = 6, text = "我的", bounds = OcrRect(880, 2240, 1000, 2320))
+                ),
+                shapes = mapOf(4 to weakShape(ButtonShapeKind.NONE))
+            )
+        )
+        assertTrue("Normal app tab bar must veto lower-half swipe-up disclosure, got $withTabs", withTabs is OcrMatchDecision.NoAction)
+    }
+
+    @Test
+    fun swipeUpOcrConfusableMatchesSplashSkipAndStillRejectsWithNormalAppTabs() {
+        // Real-world ML Kit OCR misread of "向上滑动" -> "向上灣动" (Bilibili) and "向上涓动" (Youdao)
+        val swipeUpConfusable = OcrTextBlock(id = 1, text = "向上灣动", bounds = OcrRect(420, 1740, 660, 1795))
+        val subtitle = OcrTextBlock(id = 2, text = "上B站看跨年晚会", bounds = OcrRect(290, 1815, 790, 1875))
+        val skip = OcrTextBlock(id = 3, text = "跳过5", bounds = OcrRect(855, 2120, 1005, 2175))
+
+        val decision = engine.evaluate(
+            context(
+                blocks = listOf(swipeUpConfusable, subtitle, skip),
+                shapes = mapOf(3 to weakShape(ButtonShapeKind.NONE))
+            )
+        )
+        assertTrue(
+            "Expected TapTarget for OCR confusable 向上灣动 + 跳过5, got $decision",
+            decision is OcrMatchDecision.TapTarget
+        )
+        val tap = decision as OcrMatchDecision.TapTarget
+        assertEquals(3, tap.matchedBlockId)
+        assertTrue(tap.evidenceTags.contains("ocr_ad_disclosure"))
+
+        // Same confusable paired with a normal app tab bar ("首页", "消息", "我的") -> NoAction
+        val withTabs = engine.evaluate(
+            context(
+                blocks = listOf(
+                    swipeUpConfusable,
+                    subtitle,
+                    skip,
+                    OcrTextBlock(id = 4, text = "首页", bounds = OcrRect(60, 2240, 180, 2320)),
+                    OcrTextBlock(id = 5, text = "消息", bounds = OcrRect(460, 2240, 580, 2320)),
+                    OcrTextBlock(id = 6, text = "我的", bounds = OcrRect(880, 2240, 1000, 2320))
+                ),
+                shapes = mapOf(3 to weakShape(ButtonShapeKind.NONE))
+            )
+        )
+        assertTrue(
+            "Normal app tab bar must veto OCR confusable 向上灣动, got $withTabs",
+            withTabs is OcrMatchDecision.NoAction
+        )
+
+        // Motion + destination pair with OCR confusable "向上涓动" (Youdao) -> TapTarget
+        val youdaoSwipeConfusable = OcrTextBlock(id = 7, text = "向上涓动", bounds = OcrRect(420, 1730, 660, 1785))
+        val youdaoDest = OcrTextBlock(id = 8, text = "前往详情页", bounds = OcrRect(360, 1805, 720, 1860))
+        val youdaoSkip = OcrTextBlock(id = 9, text = "3 跳过", bounds = OcrRect(860, 2125, 995, 2175))
+        val youdaoDecision = engine.evaluate(
+            context(
+                blocks = listOf(youdaoSwipeConfusable, youdaoDest, youdaoSkip),
+                shapes = mapOf(9 to strongShape(ButtonShapeKind.PILL, OcrRect(835, 2110, 1020, 2190)))
+            )
+        )
+        assertTrue(
+            "Expected TapTarget for OCR confusable 向上涓动 + 前往详情页, got $youdaoDecision",
+            youdaoDecision is OcrMatchDecision.TapTarget
+        )
+    }
+
+    @Test
+    fun chinaTelecomSelfPromoCountdownPillMatchesWhileNormalTabsPlainSkipAndWeakShapeReject() {
+        // Ad D: China Telecom 光耀网龄 — top-right "分享", lower-center "立即参与", bottom-right strong pill "跳过 2s"
+        val share = OcrTextBlock(id = 1, text = "分享", bounds = OcrRect(920, 105, 1015, 160))
+        val title = OcrTextBlock(id = 2, text = "光耀网龄", bounds = OcrRect(340, 620, 740, 720))
+        val cta = OcrTextBlock(id = 3, text = "立即参与", bounds = OcrRect(330, 1620, 750, 1710))
+        val skip = OcrTextBlock(id = 4, text = "跳过 2s", bounds = OcrRect(845, 2120, 1010, 2175))
+        val container = OcrRect(820, 2105, 1030, 2190)
+
+        val decision = engine.evaluate(
+            context(
+                blocks = listOf(share, title, cta, skip),
+                shapes = mapOf(4 to strongShape(ButtonShapeKind.PILL, container))
+            )
+        )
+        assertTrue("Expected TapTarget for China Telecom self-promo 跳过 2s, got $decision", decision is OcrMatchDecision.TapTarget)
+        val tap = decision as OcrMatchDecision.TapTarget
+        assertEquals(4, tap.matchedBlockId)
+        assertEquals(container.centerX, tap.tapX)
+        assertEquals(container.centerY, tap.tapY)
+        assertTrue(tap.evidenceTags.contains("splash_promo_cta"))
+
+        // Normal app with "立即参与" + bottom tab bar ("首页"/"消息"/"我的") -> NoAction
+        val normalAppDecision = engine.evaluate(
+            context(
+                blocks = listOf(
+                    share,
+                    cta,
+                    skip,
+                    OcrTextBlock(id = 5, text = "首页", bounds = OcrRect(50, 2240, 170, 2320)),
+                    OcrTextBlock(id = 6, text = "消息", bounds = OcrRect(450, 2240, 570, 2320)),
+                    OcrTextBlock(id = 7, text = "我的", bounds = OcrRect(880, 2240, 1000, 2320))
+                ),
+                shapes = mapOf(4 to strongShape(ButtonShapeKind.PILL, container))
+            )
+        )
+        assertTrue("Normal app tab bar must veto self-promo countdown skip, got $normalAppDecision", normalAppDecision is OcrMatchDecision.NoAction)
+
+        // Plain "跳过" without countdown + "立即参与" -> NoAction
+        val plainSkip = OcrTextBlock(id = 8, text = "跳过", bounds = OcrRect(880, 105, 1010, 160))
+        val plainSkipDecision = engine.evaluate(
+            context(
+                blocks = listOf(title, cta, plainSkip),
+                shapes = mapOf(8 to strongShape(ButtonShapeKind.PILL, OcrRect(855, 90, 1030, 175)))
+            )
+        )
+        assertTrue("Plain 跳过 without countdown must NOT match self-promo CTA, got $plainSkipDecision", plainSkipDecision is OcrMatchDecision.NoAction)
+
+        // Self-promo "跳过 2s" WITHOUT strong button shape -> NoAction
+        val weakShapeDecision = engine.evaluate(
+            context(
+                blocks = listOf(share, title, cta, skip),
+                shapes = mapOf(4 to weakShape(ButtonShapeKind.NONE))
+            )
+        )
+        assertTrue("Self-promo countdown skip without strong shape must reject, got $weakShapeDecision", weakShapeDecision is OcrMatchDecision.NoAction)
+    }
 }

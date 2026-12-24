@@ -485,4 +485,125 @@ class QingPingEngineTest {
         assertFalse(tracker.canTrigger("pkg:skip", 2_000L))
         assertTrue(tracker.canTrigger("pkg:skip", 2_600L))
     }
+
+    @Test
+    fun youdaoBottomRightSkipMatchesSafelyWithoutTouchingTopVip() {
+        val matcher = SkipRuleMatcher(testConfig())
+        val vip = node(0, text = "VIP去广告>", bounds = UiRect(790, 100, 1030, 175))
+        val swipe = node(1, text = "向上滑动", bounds = UiRect(410, 1740, 670, 1810), clickable = false)
+        val dest = node(2, text = "前往详情页面或第三方应用", bounds = UiRect(210, 1820, 870, 1890), clickable = false)
+        val footer = node(3, text = "网易有道词典", bounds = UiRect(360, 2120, 720, 2200), clickable = false)
+        val bottomSkip = node(4, text = "3 跳过", bounds = UiRect(830, 2110, 1020, 2190))
+
+        val decision = youdao(listOf(vip, swipe, dest, footer, bottomSkip)) as MatchDecision.ClickNode
+        assertEquals(4, decision.nodeIndex)
+        assertTrue(decision.semanticOnly)
+        assertTrue(matcher.hasLaunchAdEvidence(listOf(vip, swipe, dest, footer, bottomSkip)))
+
+        // VIP alone at top (self-drawn bottom-right skip not in a11y) -> Layer 1 abstains, Layer 2 OCR allowed!
+        val hybridNodes = listOf(vip, swipe, dest, footer)
+        assertEquals(MatchDecision.None, youdao(hybridNodes))
+        assertFalse(matcher.isSplashTemplateSafetyVetoed("com.youdao.dict", hybridNodes, 1080, 2400))
+
+        // Shared clickable parent with VIP -> strictly rejected and safety-vetoed
+        val sharedRoot = node(2, bounds = UiRect(0, 0, 1080, 2400), clickable = true)
+        val sharedNodes = listOf(
+            vip.copy(index = 0, parentIndex = 2),
+            bottomSkip.copy(index = 1, isClickable = false, parentIndex = 2),
+            sharedRoot
+        )
+        assertEquals(MatchDecision.None, youdao(sharedNodes))
+        assertTrue(matcher.isSplashTemplateSafetyVetoed("com.youdao.dict", sharedNodes, 1080, 2400))
+    }
+
+    @Test
+    fun bilibiliSwipeUpPromoAndMalaysiaShakeBottomRightSkipsMatch() {
+        val matcher = SkipRuleMatcher(testConfig())
+
+        // Ad B: Bilibili lower-center "向上滑动" + "上B站看跨年晚会", bottom-right "跳过 5"
+        val biliNodes = listOf(
+            node(0, text = "向上滑动", bounds = UiRect(410, 1740, 670, 1810), clickable = false),
+            node(1, text = "上B站看跨年晚会", bounds = UiRect(280, 1825, 800, 1895), clickable = false),
+            node(2, text = "bilibili", bounds = UiRect(48, 2120, 260, 2200), clickable = false),
+            node(3, text = "跳过 5", bounds = UiRect(840, 2120, 1025, 2200))
+        )
+        val biliDecision = matcher.findMatch(
+            "tv.danmaku.bili", "MainActivity", biliNodes, 1080, 2400, true, true, true, true
+        ) as MatchDecision.ClickNode
+        assertEquals(3, biliDecision.nodeIndex)
+        assertTrue(biliDecision.semanticOnly)
+
+        // Normal app tab bar vetoes standalone swipe-up
+        val biliWithTabs = biliNodes + listOf(
+            node(4, text = "首页", bounds = UiRect(40, 2240, 180, 2340)),
+            node(5, text = "我的", bounds = UiRect(880, 2240, 1020, 2340))
+        )
+        assertEquals(
+            MatchDecision.None,
+            matcher.findMatch("tv.danmaku.bili", "MainActivity", biliWithTabs, 1080, 2400, true, true, true, true)
+        )
+
+        // Ad C: Malaysia Airlines top-right "VIP去广告>", "摇动手机" + "前往详情页面或第三方应用", bottom-right "2 跳过"
+        val malaysiaNodes = listOf(
+            node(0, text = "VIP去广告>", bounds = UiRect(790, 100, 1030, 175)),
+            node(1, text = "摇动手机", bounds = UiRect(410, 1720, 670, 1790), clickable = false),
+            node(2, text = "前往详情页面或第三方应用", bounds = UiRect(200, 1805, 880, 1875), clickable = false),
+            node(3, text = "2 跳过", bounds = UiRect(840, 2110, 1025, 2190))
+        )
+        val malaysiaDecision = matcher.findMatch(
+            "com.example.travel", "MainActivity", malaysiaNodes, 1080, 2400, true, true, true, true
+        ) as MatchDecision.ClickNode
+        assertEquals(3, malaysiaDecision.nodeIndex)
+        assertTrue(malaysiaDecision.semanticOnly)
+        assertTrue(matcher.hasLaunchAdEvidence(malaysiaNodes))
+    }
+
+    @Test
+    fun selfPromoSplashCountdownMatchesWhileNormalAppTabsAndPlainSkipReject() {
+        val matcher = SkipRuleMatcher(testConfig())
+
+        // Ad D: China Telecom top-right "分享", lower-center "立即参与", bottom-right "跳过 2s"
+        val telecomNodes = listOf(
+            node(0, text = "分享", bounds = UiRect(900, 100, 1020, 170)),
+            node(1, text = "光耀网龄", bounds = UiRect(340, 600, 740, 720), clickable = false),
+            node(2, text = "立即参与", bounds = UiRect(310, 1820, 770, 1930)),
+            node(3, text = "跳过 2s", bounds = UiRect(830, 2120, 1025, 2200))
+        )
+        val telecomDecision = matcher.findMatch(
+            "com.ct.client", "MainActivity", telecomNodes, 1080, 2400, true, true, true, true
+        ) as MatchDecision.ClickNode
+        assertEquals(3, telecomDecision.nodeIndex)
+        assertEquals(BlockType.SPLASH_SKIP, telecomDecision.blockType)
+
+        // Outside splash window -> rejected
+        assertEquals(
+            MatchDecision.None,
+            matcher.findMatch("com.ct.client", "MainActivity", telecomNodes, 1080, 2400, true, true, false, false)
+        )
+
+        // Plain "跳过" without countdown + "立即参与" -> rejected
+        val plainSkipNodes = telecomNodes.map { if (it.index == 3) it.copy(text = "跳过") else it }
+        assertEquals(
+            MatchDecision.None,
+            matcher.findMatch("com.ct.client", "MainActivity", plainSkipNodes, 1080, 2400, true, true, true, true)
+        )
+
+        // Normal app page with "立即参与" + bottom tab bar ("首页"/"消息"/"我的") -> rejected
+        val normalAppTabs = telecomNodes + listOf(
+            node(4, text = "首页", bounds = UiRect(40, 2250, 180, 2340)),
+            node(5, text = "消息", bounds = UiRect(440, 2250, 580, 2340)),
+            node(6, text = "我的", bounds = UiRect(860, 2250, 1000, 2340))
+        )
+        assertEquals(
+            MatchDecision.None,
+            matcher.findMatch("com.ct.client", "MainActivity", normalAppTabs, 1080, 2400, true, true, true, true)
+        )
+
+        // Protected UI present -> rejected
+        val protectedNodes = telecomNodes + node(4, text = "确认支付", bounds = UiRect(300, 1400, 780, 1500))
+        assertEquals(
+            MatchDecision.None,
+            matcher.findMatch("com.ct.client", "MainActivity", protectedNodes, 1080, 2400, true, true, true, true)
+        )
+    }
 }

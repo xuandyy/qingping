@@ -1,6 +1,9 @@
 package com.qingping.app
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -33,6 +36,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +57,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.qingping.app.service.AccessibilitySelfHealer
 import com.qingping.app.service.KeepAliveInspector
 import com.qingping.app.ui.MainViewModel
 import com.qingping.app.ui.screens.GuardScreen
@@ -103,6 +108,34 @@ private fun QingPingRoot(viewModel: MainViewModel = viewModel()) {
     // 跳转到外部系统设置页时用 Toast 提示，确保切出清屏后用户依然能看到操作指引
     fun showExternalGuideToast(message: String) {
         Toast.makeText(context.applicationContext, message, Toast.LENGTH_LONG).show()
+    }
+
+    fun openAccessibilityWithGuide() {
+        KeepAliveInspector.openAccessibilitySettings(context)
+        val guide = if (state.keepAlive.accessibilityEnabled && !state.keepAlive.accessibilityServiceAlive) {
+            "请在无障碍列表中先关闭再重新开启「清屏」"
+        } else {
+            "请在无障碍列表中找到并开启「清屏」"
+        }
+        showExternalGuideToast(guide)
+    }
+
+    fun copyAdbCommand() {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        if (clipboard != null) {
+            clipboard.setPrimaryClip(
+                ClipData.newPlainText("清屏 ADB 授权命令", AccessibilitySelfHealer.ADB_GRANT_COMMAND)
+            )
+            showFeedback("已复制 ADB 授权命令")
+        } else {
+            showFeedback("未能访问系统剪贴板，请手动复制命令")
+        }
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.statusMessage.collect { msg ->
+            showFeedback(msg)
+        }
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -181,10 +214,9 @@ private fun QingPingRoot(viewModel: MainViewModel = viewModel()) {
                     onToggleMistap = { showFeedback(viewModel.setMistapGuardEnabled(it)) },
                     onSelectMistapWindow = { showFeedback(viewModel.setMistapWindowSeconds(it)) },
                     onToggleToast = { showFeedback(viewModel.setToastFeedbackEnabled(it)) },
-                    onOpenAccessibility = {
-                        KeepAliveInspector.openAccessibilitySettings(context)
-                        showExternalGuideToast("请在无障碍列表中找到并开启「清屏」")
-                    },
+                    onOpenAccessibility = { openAccessibilityWithGuide() },
+                    onTriggerSelfHeal = { viewModel.triggerManualSelfHeal() },
+                    onOpenSettingsTab = { activeTab = BottomTab.SETTINGS },
                     onJumpToKeepAlive = { activeTab = BottomTab.SETTINGS },
                     onJumpToStats = { activeTab = BottomTab.STATS }
                 )
@@ -202,10 +234,10 @@ private fun QingPingRoot(viewModel: MainViewModel = viewModel()) {
                 BottomTab.SETTINGS -> SettingsScreen(
                     state = state,
                     appResolver = viewModel.appResolver,
-                    onOpenAccessibility = {
-                        KeepAliveInspector.openAccessibilitySettings(context)
-                        showExternalGuideToast("请在无障碍列表中找到并开启「清屏」")
-                    },
+                    onOpenAccessibility = { openAccessibilityWithGuide() },
+                    onTriggerSelfHeal = { viewModel.triggerManualSelfHeal() },
+                    onRequestShizukuGrant = { viewModel.requestShizukuAutoGrant() },
+                    onCopyAdbCommand = { copyAdbCommand() },
                     onOpenBatteryOptimization = { alreadyIgnored ->
                         if (alreadyIgnored) {
                             showFeedback("已开启忽略电池优化，无需重复设置")

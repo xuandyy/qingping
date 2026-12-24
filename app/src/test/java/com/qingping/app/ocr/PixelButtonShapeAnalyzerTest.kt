@@ -307,6 +307,103 @@ class PixelButtonShapeAnalyzerTest {
         assertFalse("Solid red dot must NOT report hasProgressRing", dotEvidence.hasProgressRing)
     }
 
+    @Test
+    fun detectsOutlinedWhitePillWithThinGrayBorderOverWhiteBackground() {
+        // Real-world Ad A (Youdao): white pill with thin gray outline on pure white footer
+        val width = 220
+        val height = 110
+        val pixels = IntArray(width * height)
+        fillRect(pixels, width, height, 0xFFFFFFFF.toInt())
+
+        val outerPill = OcrRect(left = 38, top = 30, right = 182, bottom = 80)
+        val innerPill = OcrRect(left = 40, top = 32, right = 180, bottom = 78)
+        drawRoundedRect(pixels, width, height, outerPill, radius = 25f, color = 0xFFCCCCCC.toInt())
+        drawRoundedRect(pixels, width, height, innerPill, radius = 23f, color = 0xFFFFFFFF.toInt())
+
+        val textRect = OcrRect(left = 62, top = 43, right = 158, bottom = 67)
+        drawSyntheticGlyphStrokes(pixels, width, textRect, 0xFF333333.toInt())
+
+        val roiOffsetX = 800
+        val roiOffsetY = 2080
+        val evidence = PixelButtonShapeAnalyzer.analyzeRoiPixels(
+            pixels = pixels,
+            roiWidth = width,
+            roiHeight = height,
+            textRectInRoi = textRect,
+            roiOffsetX = roiOffsetX,
+            roiOffsetY = roiOffsetY
+        )
+
+        assertTrue("Expected strong button shape for outlined white pill", evidence.isStrongButtonShape)
+        assertTrue(evidence.hasDistinctContainer)
+        assertEquals(ButtonShapeKind.PILL, evidence.shapeKind)
+        assertTrue("Expected contrast >= 1.60f, got ${evidence.contrastRatio}", evidence.contrastRatio >= 1.60f)
+        assertTrue("Expected interior uniformity >= 0.65f, got ${evidence.interiorUniformity}", evidence.interiorUniformity >= 0.65f)
+        assertTrue("Expected stroke continuity >= 0.55f, got ${evidence.edgeContinuity}", evidence.edgeContinuity >= 0.55f)
+
+        val bounds = evidence.containerBounds
+        assertNotNull(bounds)
+        bounds!!
+        assertTrue(abs(bounds.left - (roiOffsetX + outerPill.left)) <= 4)
+        assertTrue(abs(bounds.top - (roiOffsetY + outerPill.top)) <= 4)
+        assertTrue(abs(bounds.right - (roiOffsetX + outerPill.right)) <= 4)
+        assertTrue(abs(bounds.bottom - (roiOffsetY + outerPill.bottom)) <= 4)
+    }
+
+    @Test
+    fun detectsOutlinedDarkPillWithLightBorderOverDarkBackground() {
+        val width = 220
+        val height = 110
+        val pixels = IntArray(width * height)
+        fillRect(pixels, width, height, 0xFF1E1E1E.toInt())
+
+        val outerPill = OcrRect(left = 38, top = 30, right = 182, bottom = 80)
+        val innerPill = OcrRect(left = 40, top = 32, right = 180, bottom = 78)
+        drawRoundedRect(pixels, width, height, outerPill, radius = 25f, color = 0xFF707070.toInt())
+        drawRoundedRect(pixels, width, height, innerPill, radius = 23f, color = 0xFF1E1E1E.toInt())
+
+        val textRect = OcrRect(left = 62, top = 43, right = 158, bottom = 67)
+        drawSyntheticGlyphStrokes(pixels, width, textRect, 0xFFFFFFFF.toInt())
+
+        val evidence = PixelButtonShapeAnalyzer.analyzeRoiPixels(
+            pixels = pixels,
+            roiWidth = width,
+            roiHeight = height,
+            textRectInRoi = textRect,
+            roiOffsetX = 0,
+            roiOffsetY = 0
+        )
+
+        assertTrue("Expected strong button shape for outlined dark pill", evidence.isStrongButtonShape)
+        assertEquals(ButtonShapeKind.PILL, evidence.shapeKind)
+        assertTrue(evidence.contrastRatio >= 1.60f)
+    }
+
+    @Test
+    fun rejectsPlainBlackTextOnUniformWhiteBackgroundWithoutBorder() {
+        val width = 220
+        val height = 110
+        val pixels = IntArray(width * height)
+        fillRect(pixels, width, height, 0xFFFFFFFF.toInt())
+
+        val textRect = OcrRect(left = 62, top = 43, right = 158, bottom = 67)
+        drawSyntheticGlyphStrokes(pixels, width, textRect, 0xFF222222.toInt())
+
+        val evidence = PixelButtonShapeAnalyzer.analyzeRoiPixels(
+            pixels = pixels,
+            roiWidth = width,
+            roiHeight = height,
+            textRectInRoi = textRect,
+            roiOffsetX = 0,
+            roiOffsetY = 0
+        )
+
+        assertFalse("Plain black text on white background without border must NOT be a button", evidence.isStrongButtonShape)
+        assertFalse(evidence.hasDistinctContainer)
+        assertEquals(ButtonShapeKind.NONE, evidence.shapeKind)
+        assertNull(evidence.containerBounds)
+    }
+
     private fun fillRect(pixels: IntArray, width: Int, height: Int, color: Int) {
         pixels.fill(color, 0, width * height)
     }

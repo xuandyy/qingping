@@ -43,7 +43,8 @@ class OcrFallbackCoordinator(
     private val recognizer: LocalOcrRecognizer = MlKitChineseOcrRecognizer(),
     private val currentPackageProvider: () -> String? = { samplingGate.activePackage },
     private val elapsedTimeProvider: () -> Long = { SystemClock.elapsedRealtime() },
-    private val mainHandler: Handler = Handler(Looper.getMainLooper())
+    private val mainHandler: Handler = Handler(Looper.getMainLooper()),
+    private val idleUnloadDelayMs: Long = DEFAULT_IDLE_UNLOAD_DELAY_MS
 ) {
     private data class FallbackRequest(
         val service: AccessibilityService,
@@ -67,6 +68,8 @@ class OcrFallbackCoordinator(
     private var scheduledJob: Job? = null
     private var scheduledSessionId: Long = -1L
     private var activeCaptureJob: Job? = null
+    private var idleUnloadJob: Job? = null
+    private var recognizerUsedSinceLastClose: Boolean = false
     private var latestRequest: FallbackRequest? = null
 
     @Volatile
@@ -76,25 +79,39 @@ class OcrFallbackCoordinator(
         if (closed) return
         cancelAllJobsAndClearRequest()
         samplingGate.onPackageEntered(packageName, elapsedNow)
+        scheduleIdleUnload()
     }
 
     fun onSessionInvalidated(reason: String) {
         cancelAllJobsAndClearRequest()
         samplingGate.onSessionInvalidated(reason)
+        if (!closed) {
+            scheduleIdleUnload()
+        }
     }
 
     fun onLayer1Handled() {
         cancelAllJobsAndClearRequest()
         samplingGate.onLayer1Handled()
+        if (!closed) {
+            scheduleIdleUnload()
+        }
     }
 
     fun onLayer1SafetyVeto() {
         cancelAllJobsAndClearRequest()
         samplingGate.onLayer1SafetyVeto()
+        if (!closed) {
+            scheduleIdleUnload()
+        }
     }
 
     fun onDisabled() {
-        cancelAllJobsAndClearRequest()
+        synchronized(jobLock) {
+            cancelAllJobsAndClearRequestLocked()
+            cancelIdleUnloadJobLocked()
+            recognizerUsedSinceLastClose = false
+        }
         if (samplingGate.activePackage != null || samplingGate.lastInvalidationReason != REASON_DISABLED) {
             samplingGate.onSessionInvalidated(REASON_DISABLED)
         }
@@ -112,6 +129,9 @@ class OcrFallbackCoordinator(
 
     fun markTapResult(sessionId: Long, succeeded: Boolean) {
         samplingGate.markCaptureFinished(sessionId, succeededTap = succeeded)
+        if (!closed) {
+            scheduleIdleUnload()
+        }
     }
 
     fun maybeScheduleFallback(
@@ -158,7 +178,11 @@ class OcrFallbackCoordinator(
 
     fun close() {
         closed = true
-        cancelAllJobsAndClearRequest()
+        synchronized(jobLock) {
+            cancelAllJobsAndClearRequestLocked()
+            cancelIdleUnloadJobLocked()
+            recognizerUsedSinceLastClose = false
+        }
         samplingGate.onSessionInvalidated(REASON_CLOSED)
         scope.cancel()
         captureExecutor.shutdownNow()
@@ -209,20 +233,38 @@ class OcrFallbackCoordinator(
         synchronized(jobLock) {
             if (closed) return
             if (activeCaptureJob?.isActive == true) return
+            cancelIdleUnloadJobLocked()
             activeCaptureJob = scope.launch {
                 val selfJob = coroutineContext[Job]
                 var shouldScheduleNext = false
                 try {
                     shouldScheduleNext = executeCapture(sessionId, request, elapsedNow)
                 } finally {
-                    synchronized(jobLock) {
+                    val shouldIdleUnloadNow = synchronized(jobLock) {
                         if (activeCaptureJob === selfJob) {
                             activeCaptureJob = null
                         }
+                        !closed &&
+                            !shouldScheduleNext &&
+                            recognizerUsedSinceLastClose &&
+                            activeCaptureJob?.isActive != true &&
+                            scheduledJob?.isActive != true
+                    }
+                    if (shouldIdleUnloadNow) {
+                        scheduleIdleUnload()
                     }
                 }
                 if (shouldScheduleNext) {
                     scheduleNextIfNeeded(sessionId, request)
+                    val shouldIdleUnloadAfterSkip = synchronized(jobLock) {
+                        !closed &&
+                            recognizerUsedSinceLastClose &&
+                            activeCaptureJob?.isActive != true &&
+                            scheduledJob?.isActive != true
+                    }
+                    if (shouldIdleUnloadAfterSkip) {
+                        scheduleIdleUnload()
+                    }
                 }
             }
         }
@@ -278,60 +320,72 @@ class OcrFallbackCoordinator(
                         } else {
                             val bmpWidth = bitmap.width
                             val bmpHeight = bitmap.height
-                            val blocks = try {
-                                TopRightCornerOcrHelper.recognizeWithCornerFallback(
-                                    bitmap = bitmap,
-                                    recognizer = recognizer,
-                                    decisionEngine = decisionEngine,
-                                    recycleBitmapIfCancelled = true
-                                )
-                            } catch (ce: CancellationException) {
-                                handedOffToRecognizer = true
-                                throw ce
+                            val canInvokeOcr = synchronized(jobLock) {
+                                if (closed || activeCaptureJob?.isActive != true) {
+                                    false
+                                } else {
+                                    recognizerUsedSinceLastClose = true
+                                    true
+                                }
                             }
-                            val afterOcrNow = elapsedTimeProvider()
-                            if (closed || !samplingGate.isSessionStillValid(
-                                    sessionId = sessionId,
-                                    currentPackage = currentPackageProvider(),
-                                    elapsedNow = afterOcrNow
-                                )
-                            ) {
+                            if (!canInvokeOcr) {
                                 null
                             } else {
-                                val candidates = decisionEngine.findSkipCandidates(blocks, bmpWidth, bmpHeight)
-                                val shapeByBlockId: Map<Int, ButtonShapeEvidence> = if (candidates.isEmpty()) {
-                                    emptyMap()
+                                val blocks = try {
+                                    TopRightCornerOcrHelper.recognizeWithCornerFallback(
+                                        bitmap = bitmap,
+                                        recognizer = recognizer,
+                                        decisionEngine = decisionEngine,
+                                        recycleBitmapIfCancelled = true
+                                    )
+                                } catch (ce: CancellationException) {
+                                    handedOffToRecognizer = true
+                                    throw ce
+                                }
+                                val afterOcrNow = elapsedTimeProvider()
+                                if (closed || !samplingGate.isSessionStillValid(
+                                        sessionId = sessionId,
+                                        currentPackage = currentPackageProvider(),
+                                        elapsedNow = afterOcrNow
+                                    )
+                                ) {
+                                    null
                                 } else {
-                                    buildMap(candidates.size) {
-                                        for (candidate in candidates) {
-                                            put(
-                                                candidate.id,
-                                                PixelButtonShapeAnalyzer.analyzeCandidate(bitmap, candidate.bounds)
-                                            )
+                                    val candidates = decisionEngine.findSkipCandidates(blocks, bmpWidth, bmpHeight)
+                                    val shapeByBlockId: Map<Int, ButtonShapeEvidence> = if (candidates.isEmpty()) {
+                                        emptyMap()
+                                    } else {
+                                        buildMap(candidates.size) {
+                                            for (candidate in candidates) {
+                                                put(
+                                                    candidate.id,
+                                                    PixelButtonShapeAnalyzer.analyzeCandidate(bitmap, candidate.bounds)
+                                                )
+                                            }
                                         }
                                     }
-                                }
 
-                                val rawDecision = decisionEngine.evaluate(
-                                    OcrScreenContext(
-                                        packageName = request.packageName,
-                                        activityName = request.activityName,
-                                        screenWidth = bmpWidth,
-                                        screenHeight = bmpHeight,
-                                        textBlocks = blocks,
-                                        shapeByBlockId = shapeByBlockId,
-                                        hasAccessibilityAdEvidence = request.hasAccessibilityAdEvidence,
-                                        isAdActivity = request.isAdActivity,
-                                        hasProtectedAccessibilityNode = request.hasProtectedAccessibilityNode
+                                    val rawDecision = decisionEngine.evaluate(
+                                        OcrScreenContext(
+                                            packageName = request.packageName,
+                                            activityName = request.activityName,
+                                            screenWidth = bmpWidth,
+                                            screenHeight = bmpHeight,
+                                            textBlocks = blocks,
+                                            shapeByBlockId = shapeByBlockId,
+                                            hasAccessibilityAdEvidence = request.hasAccessibilityAdEvidence,
+                                            isAdActivity = request.isAdActivity,
+                                            hasProtectedAccessibilityNode = request.hasProtectedAccessibilityNode
+                                        )
                                     )
-                                )
-                                scaleDecisionIfNeeded(
-                                    decision = rawDecision,
-                                    bitmapWidth = bmpWidth,
-                                    bitmapHeight = bmpHeight,
-                                    displayWidth = request.screenWidth,
-                                    displayHeight = request.screenHeight
-                                )
+                                    scaleDecisionIfNeeded(
+                                        decision = rawDecision,
+                                        bitmapWidth = bmpWidth,
+                                        bitmapHeight = bmpHeight,
+                                        displayWidth = request.screenWidth,
+                                        displayHeight = request.screenHeight
+                                    )
+                                }
                             }
                         }
                     } finally {
@@ -442,6 +496,32 @@ class OcrFallbackCoordinator(
         return decision.copy(tapX = scaledX, tapY = scaledY)
     }
 
+    private fun scheduleIdleUnload() {
+        synchronized(jobLock) {
+            if (closed || idleUnloadDelayMs <= 0L || !recognizerUsedSinceLastClose) {
+                return
+            }
+            idleUnloadJob?.cancel()
+            idleUnloadJob = scope.launch {
+                val selfJob = coroutineContext[Job]
+                delay(idleUnloadDelayMs)
+                synchronized(jobLock) {
+                    if (idleUnloadJob === selfJob) {
+                        idleUnloadJob = null
+                    }
+                    if (!closed &&
+                        activeCaptureJob?.isActive != true &&
+                        scheduledJob?.isActive != true &&
+                        recognizerUsedSinceLastClose
+                    ) {
+                        recognizerUsedSinceLastClose = false
+                        recognizer.close()
+                    }
+                }
+            }
+        }
+    }
+
     private fun cancelScheduledJobOnly() {
         synchronized(jobLock) {
             scheduledJob?.cancel()
@@ -452,16 +532,46 @@ class OcrFallbackCoordinator(
 
     private fun cancelAllJobsAndClearRequest() {
         synchronized(jobLock) {
-            scheduledJob?.cancel()
-            scheduledJob = null
-            scheduledSessionId = -1L
-            activeCaptureJob?.cancel()
-            activeCaptureJob = null
-            latestRequest = null
+            cancelAllJobsAndClearRequestLocked()
+        }
+    }
+
+    private fun cancelAllJobsAndClearRequestLocked() {
+        scheduledJob?.cancel()
+        scheduledJob = null
+        scheduledSessionId = -1L
+        activeCaptureJob?.cancel()
+        activeCaptureJob = null
+        latestRequest = null
+    }
+
+    private fun cancelIdleUnloadJobLocked() {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
+    }
+
+    internal fun markRecognizerUsedForTest() {
+        synchronized(jobLock) {
+            if (!closed) {
+                recognizerUsedSinceLastClose = true
+            }
+        }
+    }
+
+    internal fun scheduleIdleUnloadForTest() {
+        scheduleIdleUnload()
+    }
+
+    internal fun hasPendingJobsForTest(): Boolean {
+        return synchronized(jobLock) {
+            scheduledJob?.isActive == true ||
+                activeCaptureJob?.isActive == true ||
+                idleUnloadJob?.isActive == true
         }
     }
 
     companion object {
+        const val DEFAULT_IDLE_UNLOAD_DELAY_MS = 120_000L
         private const val REASON_DISABLED = "disabled"
         private const val REASON_CLOSED = "closed"
     }

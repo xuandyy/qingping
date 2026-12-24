@@ -8,24 +8,71 @@ internal object SplashAdDisclosure {
     private val preload = """已(?:Wi[-‐‑–]?Fi|WLAN)预加载"""
     private val header = Regex("""(?:开屏|互动)?广告[|｜·]$preload""", RegexOption.IGNORE_CASE)
     private val preloaded = Regex(preload, RegexOption.IGNORE_CASE)
-    private val motion = """(?:摇一摇(?:手机)?|(?:转动|翻转|扭动)手机|向上滑动)(?:或点击(?:按钮)?)?"""
-    private const val jump = """(?:跳转[至到]?|开启)"""
-    private val place = """(?:详情页?(?:(?:或|/)第三方应用)?|第三方应用(?:(?:或|/)详情页?)?|[\p{L}0-9·]{1,24}(?:旗舰店|专营店|店铺))"""
+    private val motion = """(?:摇一摇(?:手机)?|(?:摇动|转动|翻转|扭动)手机|向上滑动)(?:或点击(?:按钮)?)?"""
+    private const val jump = """(?:跳转[至到]?|前往|开启)"""
+    private val place = """(?:详情页面?(?:(?:或|/)第三方应用)?|第三方应用(?:(?:或|/)详情页面?)?|[\p{L}0-9·]{1,24}(?:旗舰店|专营店|店铺))"""
     private val gestureLink = Regex(motion + jump + place)
     private val gesture = Regex(motion)
     private val gestureWithJump = Regex(motion + jump)
     private val destination = Regex("(?:点击)?" + jump + place)
     private val placeOnly = Regex(place)
+    private val shakePhone = Regex("""摇动手机(?:或点击(?:按钮)?)?""")
+    private val shakePhoneWithDest = Regex("""摇动手机(?:或点击(?:按钮)?)?""" + jump + place)
+    private val swipeUp = Regex("""向上滑动(?:或点击(?:按钮)?)?""")
+    private val swipeUpWithDest = Regex("""向上滑动(?:或点击(?:按钮)?)?""" + jump + place)
     private val skip = Regex("""(?:跳过(?:广告)?|Skip)""", RegexOption.IGNORE_CASE)
     private val digit = Regex("""[0-9](?:秒|s)?""", RegexOption.IGNORE_CASE)
     private val countdown = Regex("""(?:(?:跳过(?:广告)?|Skip)[|｜·]?\(?[0-9](?:秒|s)?\)?|[0-9](?:秒|s)?[|｜·]?(?:跳过(?:广告)?|Skip))""", RegexOption.IGNORE_CASE)
     private val whitespace = Regex("""\s+""")
     private val protectedActions = setOf("允许", "不允许", "仅在使用中允许", "始终允许", "仅允许这一次", "确认支付", "立即支付", "授权登录", "选择图片", "选择照片", "选择文件", "上传文件")
+    private val protectedPromoHints = listOf("支付", "授权", "密码", "登录", "验证码", "卸载", "删除", "权限", "退款", "转账")
+    private val antiAdSettingHints = listOf("广告设置", "广告管理", "广告屏蔽", "关闭个性化广告", "个性化广告", "广告拦截")
+    private val normalAppTabLabels = setOf("首页", "消息", "我的", "发现", "购物车", "分类", "社区", "动态", "关注", "通讯录", "推荐", "视频", "商城", "订单", "设置", "客服")
+    private val topNavLabels = setOf("返回", "搜索", "更多", "筛选", "排序")
     private fun labels(n: UiNodeSnapshot) = n.candidateLabels.map { it.replace(whitespace, "") }
     private fun UiRect.inside(b: UiRect) = left >= b.left && right <= b.right && top >= b.top && bottom <= b.bottom && isNonEmpty
     private fun UiRect.overlaps(b: UiRect) = left < b.right && right > b.left && top < b.bottom && bottom > b.top
-    private fun compact(b: UiRect, w: Int, h: Int) = b.inside(UiRect(0, 0, w, h)) && b.width <= w * .38f &&
-        b.height <= h * .10f && b.bottom <= h * .28f
+    private fun compact(b: UiRect, w: Int, h: Int): Boolean {
+        if (!b.inside(UiRect(0, 0, w, h)) || b.width > w * .38f || b.height > h * .10f) return false
+        val inTop = b.bottom <= h * .28f
+        val inBottomRight = b.top >= h * .75f && b.bottom <= h * .97f && b.left >= w * .55f
+        return inTop || inBottomRight
+    }
+
+    private fun hasNormalAppNav(nodes: List<UiNodeSnapshot>, w: Int, h: Int): Boolean {
+        var bottomTabs = 0
+        var totalTabs = 0
+        for (n in nodes) {
+            if (!n.isVisibleToUser || !n.bounds.isNonEmpty) continue
+            for (label in labels(n)) {
+                if (label in normalAppTabLabels) {
+                    totalTabs++
+                    if (n.bounds.top >= h * .88f) bottomTabs++
+                }
+                if (n.bounds.bottom <= h * .16f && n.bounds.right <= w * .72f && label in topNavLabels) {
+                    return true
+                }
+            }
+        }
+        return bottomTabs >= 2 || totalTabs >= 3
+    }
+
+    private fun hasAntiAdSetting(nodes: List<UiNodeSnapshot>): Boolean =
+        nodes.any { n ->
+            n.isVisibleToUser && labels(n).any { label ->
+                antiAdSettingHints.any { hint -> label.contains(hint, ignoreCase = true) }
+            }
+        }
+
+    private fun isSplashPromoLine(label: String): Boolean {
+        if (destination.matches(label)) return true
+        if (label.length !in 3..24) return false
+        if (skip.matches(label) || digit.matches(label) || countdown.matches(label)) return false
+        if (label in protectedActions || label in normalAppTabLabels || label in topNavLabels) return false
+        if (protectedPromoHints.any { label.contains(it, ignoreCase = true) }) return false
+        if (antiAdSettingHints.any { label.contains(it, ignoreCase = true) }) return false
+        return true
+    }
 
     private fun belongs(nodes: List<UiNodeSnapshot>, node: Int, ancestor: Int): Boolean {
         var i = node
@@ -68,9 +115,24 @@ internal object SplashAdDisclosure {
                     gestureWithJump.matches(first) -> placeOnly
                     else -> null
                 }
-                tail != null && low.any { d -> followedBy(g.bounds,d.bounds) && labels(d).any(tail::matches) }
+                tail != null && low.any { d -> followedBy(g.bounds, d.bounds) && labels(d).any(tail::matches) }
             } })
-        return if (hasHeader || hasMotion) edges else null
+        val allowStandalonePromo = !hasAntiAdSetting(nodes) && !hasNormalAppNav(nodes, w, h)
+        val hasStandaloneSwipeUp = allowStandalonePromo && (
+            low.any { n -> labels(n).any(swipeUpWithDest::matches) } ||
+                low.any { g ->
+                    labels(g).any(swipeUp::matches) &&
+                        low.any { d -> d.index != g.index && followedBy(g.bounds, d.bounds) && labels(d).any(::isSplashPromoLine) }
+                }
+            )
+        val hasStandaloneShakeDest = allowStandalonePromo && (
+            low.any { n -> labels(n).any(shakePhoneWithDest::matches) } ||
+                low.any { g ->
+                    labels(g).any(shakePhone::matches) &&
+                        low.any { d -> d.index != g.index && followedBy(g.bounds, d.bounds) && labels(d).any(destination::matches) }
+                }
+            )
+        return if (hasHeader || hasMotion || hasStandaloneSwipeUp || hasStandaloneShakeDest) edges else null
     }
 
     private fun findAnchors(edges: List<UiNodeSnapshot>, w: Int, h: Int): List<UiNodeSnapshot> =

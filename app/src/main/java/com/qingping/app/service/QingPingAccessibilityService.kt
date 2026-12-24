@@ -28,14 +28,21 @@ import com.qingping.app.engine.ocr.OcrMatchDecision
 import com.qingping.app.model.AppConfig
 import com.qingping.app.model.BlockType
 import com.qingping.app.ocr.AccessibilityScreenCapture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 
 class QingPingAccessibilityService : AccessibilityService() {
 
     private var matcher: SkipRuleMatcher? = null
     private var ocrCoordinator: OcrFallbackCoordinator? = null
+    private var serviceScope: CoroutineScope? = null
     private val cooldownTracker = CooldownTracker(defaultCooldownMs = 1_500L)
     private val mistapJumpGuard = MisTapJumpGuard(pullbackCooldownMs = 5_000L, splashWindowMs = 7_000L)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -71,6 +78,30 @@ class QingPingAccessibilityService : AccessibilityService() {
             currentPackageProvider = { lastTrackedPackage },
             mainHandler = mainHandler
         )
+        serviceScope?.cancel()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        serviceScope = scope
+        var previousConfig = repo.config.value
+        scope.launch {
+            repo.config.drop(1).collect { config ->
+                val prev = previousConfig
+                previousConfig = config
+                val relevantChanged = config.masterEnabled != prev.masterEnabled ||
+                    config.splashSkipEnabled != prev.splashSkipEnabled ||
+                    config.mistapGuardEnabled != prev.mistapGuardEnabled ||
+                    config.ocrFallbackEnabled != prev.ocrFallbackEnabled ||
+                    config.ocrConsentAccepted != prev.ocrConsentAccepted
+                if (!relevantChanged) return@collect
+                if (!config.masterEnabled || (!config.splashSkipEnabled && !config.mistapGuardEnabled)) {
+                    mistapJumpGuard.reset()
+                    mainHandler.removeCallbacks(trailingScanRunnable)
+                    ocrCoordinator?.onDisabled()
+                    GuardianForegroundService.sync(this@QingPingAccessibilityService, allowStartNew = false)
+                } else if (!isOcrFallbackActive(config)) {
+                    ocrCoordinator?.onDisabled()
+                }
+            }
+        }
         isScreenshotCapable = AccessibilityScreenCapture.isServiceScreenshotCapable(this)
         refreshDynamicPackages(force = true)
         _isRunning.value = true
@@ -348,15 +379,20 @@ class QingPingAccessibilityService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean {
         isScreenshotCapable = false
         _isRunning.value = false
+        serviceScope?.cancel()
+        serviceScope = null
         mainHandler.removeCallbacks(trailingScanRunnable)
         ocrCoordinator?.close()
         ocrCoordinator = null
+        GuardianForegroundService.sync(this, allowStartNew = false)
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         isScreenshotCapable = false
         _isRunning.value = false
+        serviceScope?.cancel()
+        serviceScope = null
         mainHandler.removeCallbacks(trailingScanRunnable)
         ocrCoordinator?.close()
         ocrCoordinator = null

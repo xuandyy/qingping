@@ -1,7 +1,9 @@
 package com.qingping.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,13 +35,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qingping.app.data.InstalledAppResolver
+import com.qingping.app.model.ShizukuAvailability
+import com.qingping.app.service.AccessibilitySelfHealer
 import com.qingping.app.service.KeepAliveInspector
 import com.qingping.app.ui.MainUiState
 import com.qingping.app.ui.components.AppIconBox
@@ -55,6 +61,9 @@ fun SettingsScreen(
     state: MainUiState,
     appResolver: InstalledAppResolver,
     onOpenAccessibility: () -> Unit,
+    onTriggerSelfHeal: () -> Unit,
+    onRequestShizukuGrant: () -> Unit,
+    onCopyAdbCommand: () -> Unit,
     onOpenBatteryOptimization: (alreadyIgnored: Boolean) -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onOpenAutoStart: () -> Unit,
@@ -105,6 +114,10 @@ fun SettingsScreen(
         }
 
         item {
+            val canAutoHealAccessibility = state.keepAlive.accessibilityEnabled &&
+                !state.keepAlive.accessibilityServiceAlive &&
+                state.keepAlive.writeSecureSettingsGranted
+            val accessibilityHealing = canAutoHealAccessibility && state.keepAlive.selfHealInProgress
             UtilitySurfaceCard {
                 CheckItemRow(
                     title = "无障碍服务",
@@ -112,11 +125,18 @@ fun SettingsScreen(
                     isReady = state.keepAlive.accessibilityReady,
                     statusLabel = when {
                         state.keepAlive.accessibilityServiceAlive -> "已连接"
+                        accessibilityHealing -> "重连中…"
                         state.keepAlive.accessibilityEnabled -> "已授权 · 未连接"
                         else -> "未授权"
                     },
-                    actionLabel = if (state.keepAlive.accessibilityReady) "查看" else "去设置",
-                    onAction = onOpenAccessibility
+                    actionLabel = when {
+                        accessibilityHealing -> "重连中…"
+                        canAutoHealAccessibility -> "自动重连"
+                        state.keepAlive.accessibilityReady -> "查看"
+                        else -> "去设置"
+                    },
+                    actionEnabled = !accessibilityHealing,
+                    onAction = if (canAutoHealAccessibility) onTriggerSelfHeal else onOpenAccessibility
                 )
                 HairlineDivider()
                 CheckItemRow(
@@ -179,6 +199,15 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
+
+        item {
+            AutoReconnectCard(
+                state = state,
+                onRequestShizukuGrant = onRequestShizukuGrant,
+                onCopyAdbCommand = onCopyAdbCommand,
+                onTriggerSelfHeal = onTriggerSelfHeal
+            )
         }
 
         item {
@@ -427,12 +456,226 @@ fun SettingsScreen(
 }
 
 @Composable
+private fun AutoReconnectCard(
+    state: MainUiState,
+    onRequestShizukuGrant: () -> Unit,
+    onCopyAdbCommand: () -> Unit,
+    onTriggerSelfHeal: () -> Unit
+) {
+    val colors = LocalQingPingColors.current
+    val haptic = LocalHapticFeedback.current
+    val darkTheme = isSystemInDarkTheme()
+    val keepAlive = state.keepAlive
+    val granted = keepAlive.writeSecureSettingsGranted
+    val disconnected = keepAlive.accessibilityEnabled && !keepAlive.accessibilityServiceAlive
+
+    val badgeBg = if (granted) {
+        if (darkTheme) Color(0xFF052E16) else Color(0xFFDCFCE7)
+    } else {
+        colors.subtleBlock
+    }
+    val badgeText = if (granted) {
+        if (darkTheme) Color(0xFF4ADE80) else Color(0xFF15803D)
+    } else {
+        colors.inkSecondary
+    }
+
+    UtilitySurfaceCard {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "断连自动重连（高级 · 可选）",
+                    color = colors.inkPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(badgeBg)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = if (granted) "已授权 · 断连自动重连" else "未开启 · 可选",
+                        color = badgeText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "仅用于在划掉后台或重启后自动重新连接已开启的无障碍服务，授权一次即可长期生效（即使关闭 Shizuku 或拔掉数据线也有效），绝不会在您主动关闭无障碍时越权打开。",
+                color = colors.inkSecondary,
+                fontSize = 12.sp,
+                lineHeight = 17.sp
+            )
+
+            if (!granted) {
+                Spacer(modifier = Modifier.height(14.dp))
+                HairlineDivider(startIndent = 0.dp)
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Text(
+                    text = "方式一：通过 Shizuku 免电脑授权",
+                    color = colors.inkPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+
+                val shizukuButtonText = when (keepAlive.shizukuAvailability) {
+                    ShizukuAvailability.READY -> "通过 Shizuku 一键授权"
+                    ShizukuAvailability.NEED_PERMISSION -> "向 Shizuku 申请并一键授权"
+                    ShizukuAvailability.NOT_RUNNING -> "先打开 Shizuku 启动服务"
+                    ShizukuAvailability.NOT_INSTALLED -> "通过 Shizuku 免电脑授权（未安装）"
+                }
+                val isPrimaryCta = keepAlive.shizukuAvailability == ShizukuAvailability.READY ||
+                    keepAlive.shizukuAvailability == ShizukuAvailability.NEED_PERMISSION
+                val shizukuBtnBg = when {
+                    isPrimaryCta -> colors.cobalt
+                    keepAlive.shizukuAvailability == ShizukuAvailability.NOT_RUNNING -> colors.cobaltSoft
+                    else -> colors.subtleBlock
+                }
+                val shizukuBtnBorder = when {
+                    isPrimaryCta -> colors.cobalt
+                    keepAlive.shizukuAvailability == ShizukuAvailability.NOT_RUNNING -> colors.cobalt.copy(alpha = 0.25f)
+                    else -> colors.hairline
+                }
+                val shizukuBtnTextColor = when {
+                    isPrimaryCta -> colors.cobaltOnAccent
+                    keepAlive.shizukuAvailability == ShizukuAvailability.NOT_RUNNING -> colors.cobalt
+                    else -> colors.inkSecondary
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 40.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(shizukuBtnBg)
+                        .border(1.dp, shizukuBtnBorder, RoundedCornerShape(8.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onRequestShizukuGrant()
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = shizukuButtonText,
+                        color = shizukuBtnTextColor,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Text(
+                    text = "方式二：使用电脑 ADB 单次授权",
+                    color = colors.inkPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.subtleBlock)
+                        .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = AccessibilitySelfHealer.ADB_GRANT_COMMAND,
+                        color = colors.inkPrimary,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 32.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(colors.surface)
+                                .border(1.dp, colors.hairline, RoundedCornerShape(7.dp))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onCopyAdbCommand()
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "复制命令",
+                                color = colors.cobalt,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            } else {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "已具备免重开自愈能力，打开清屏或开机后如检测到断连将自动重连。",
+                    color = colors.inkPrimary,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                if (disconnected) {
+                    val healing = keepAlive.selfHealInProgress
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 38.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (healing) colors.cobalt.copy(alpha = 0.55f) else colors.cobalt)
+                            .clickable(enabled = !healing) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onTriggerSelfHeal()
+                            }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (healing) "重连中…" else "立即尝试自动重连",
+                            color = colors.cobaltOnAccent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun CheckItemRow(
     title: String,
     subtitle: String,
     isReady: Boolean,
     statusLabel: String,
     actionLabel: String,
+    actionEnabled: Boolean = true,
     onAction: () -> Unit
 ) {
     val colors = LocalQingPingColors.current
@@ -440,7 +683,7 @@ private fun CheckItemRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable {
+            .clickable(enabled = actionEnabled) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onAction()
             }
@@ -488,7 +731,7 @@ private fun CheckItemRow(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = actionLabel,
-                    color = colors.cobalt,
+                    color = if (actionEnabled) colors.cobalt else colors.inkTertiary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold
                 )

@@ -1,5 +1,6 @@
 package com.qingping.app.service
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -7,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
 import androidx.core.app.NotificationManagerCompat
 import com.qingping.app.model.AppConfig
 import com.qingping.app.model.KeepAliveStatus
@@ -29,23 +31,50 @@ object KeepAliveInspector {
             keepAliveNotificationEnabled = config.keepAliveNotificationEnabled,
             foregroundServiceRunning = foregroundRunning,
             lastRecovery = GuardianForegroundService.lastRecovery(context),
-            autoStartConfirmed = config.autoStartConfirmed
+            autoStartConfirmed = config.autoStartConfirmed,
+            writeSecureSettingsGranted = AccessibilitySelfHealer.hasWriteSecureSettings(context),
+            shizukuAvailability = ShizukuGrantHelper.inspectAvailability(context),
+            selfHealInProgress = AccessibilitySelfHealer.isHealing.value
         )
     }
 
     fun isAccessibilityServiceEnabled(context: Context): Boolean {
-        val expectedComponent = ComponentName(context, QingPingAccessibilityService::class.java)
-        val enabledServices = Settings.Secure.getString(
-            context.contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        ) ?: return false
-
-        val expectedFull = expectedComponent.flattenToString()
-        val expectedShort = expectedComponent.flattenToShortString()
-        return enabledServices.split(':').any { entry ->
-            entry.equals(expectedFull, ignoreCase = true) ||
-                entry.equals(expectedShort, ignoreCase = true)
+        val pkg = context.packageName
+        val fullCls = QingPingAccessibilityService::class.java.name
+        val enabledServices = try {
+            Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            )
+        } catch (_: Throwable) {
+            null
         }
+        if (AccessibilitySelfHealer.containsService(enabledServices, pkg, fullCls)) {
+            return true
+        }
+        return try {
+            val manager = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+                ?: return false
+            manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                .any { info ->
+                    val serviceInfo = info.resolveInfo?.serviceInfo
+                    (serviceInfo != null &&
+                        serviceInfo.packageName.equals(pkg, ignoreCase = true) &&
+                        serviceInfo.name.equals(fullCls, ignoreCase = true)) ||
+                        AccessibilitySelfHealer.matchesTargetComponent(info.id.orEmpty(), pkg, fullCls)
+                }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun openShizukuApp(context: Context): Boolean {
+        val launchIntent = try {
+            context.packageManager.getLaunchIntentForPackage(ShizukuGrantHelper.SHIZUKU_PACKAGE)
+        } catch (_: Throwable) {
+            null
+        } ?: return false
+        return startSafe(context, launchIntent)
     }
 
     fun openAccessibilitySettings(context: Context): Boolean {
