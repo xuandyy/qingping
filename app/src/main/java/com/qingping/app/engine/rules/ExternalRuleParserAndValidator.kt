@@ -1,13 +1,14 @@
 package com.qingping.app.engine.rules
 
 import com.qingping.app.engine.AppSkipRule
+import com.qingping.app.engine.ScopedSplash
 import com.qingping.app.engine.SkipRuleConfig
 import com.qingping.app.model.RuleSource
 import java.util.Locale
 
 object ExternalRuleParserAndValidator {
 
-    const val SUPPORTED_SCHEMA_VERSION = 1
+    const val SUPPORTED_SCHEMA_VERSION = 2
     const val MAX_RAW_BYTES = 1_048_576
     const val MAX_RULES = 500
     const val MAX_VIEW_IDS_PER_RULE = 20
@@ -137,10 +138,11 @@ object ExternalRuleParserAndValidator {
             return fatalPreview(normalizedBundleName, bundleVersion, message)
         }
 
-        if (root.containsKey("schemaVersion") && root["schemaVersion"] != null) {
+        var schemaVersion = 1
+        if (root.containsKey("schemaVersion")) {
             val rawSchema = root["schemaVersion"]
             val schemaNum = when (rawSchema) {
-                is Long -> rawSchema.toInt()
+                is Long -> rawSchema.takeIf { it in 1..SUPPORTED_SCHEMA_VERSION.toLong() }?.toInt()
                 is Int -> rawSchema
                 else -> null
             }
@@ -151,6 +153,10 @@ object ExternalRuleParserAndValidator {
                     "不支持的规则结构版本（schemaVersion=$rawSchema）"
                 )
             }
+            schemaVersion = schemaNum
+        }
+        if (root.keys.any { it !in setOf("schemaVersion", "bundleName", "name", "bundleVersion", "version", "importedAtMs", "appRules") }) {
+            return fatalPreview(normalizedBundleName, bundleVersion, "含有无法表达的包级条件")
         }
 
         val rawRules = root["appRules"] as? List<*> ?: return fatalPreview(
@@ -215,6 +221,20 @@ object ExternalRuleParserAndValidator {
 
             if (!seenPackages.add(pkg)) {
                 rejectedEntries.add(RejectedRuleEntry(pkg, "同一规则包内存在重复包名，已跳过重复项"))
+                continue
+            }
+
+            if (schemaVersion == 2) {
+                val validated = scopedRule(ruleObj)
+                if (validated == null || pkg in builtinConfig.appRulesByPackage) {
+                    rejectedEntries.add(RejectedRuleEntry(pkg, "限定开屏规则格式不完整、不安全或与内置规则冲突"))
+                } else {
+                    acceptedRules.add(validated)
+                }
+                continue
+            }
+            if (ruleObj.keys.any { it !in setOf("packageName", "appName", "viewIds", "keywords", "tapPoint") }) {
+                rejectedEntries.add(RejectedRuleEntry(pkg, "含有无法表达的规则条件"))
                 continue
             }
 
@@ -316,9 +336,9 @@ object ExternalRuleParserAndValidator {
             }
         }
 
-        val candidateBundle = if (acceptedRules.isNotEmpty()) {
+        val candidateBundle = if (acceptedRules.isNotEmpty() && (schemaVersion == 1 || rejectedEntries.isEmpty())) {
             ExternalRuleBundle(
-                schemaVersion = SUPPORTED_SCHEMA_VERSION,
+                schemaVersion = schemaVersion,
                 bundleName = normalizedBundleName,
                 bundleVersion = bundleVersion,
                 importedAtMs = nowMs,
@@ -331,12 +351,34 @@ object ExternalRuleParserAndValidator {
         return RuleImportPreview(
             bundleName = normalizedBundleName,
             bundleVersion = bundleVersion,
-            acceptedCount = acceptedRules.size,
+            acceptedCount = candidateBundle?.rules?.size ?: 0,
             rejectedEntries = rejectedEntries,
             conflictingPackages = conflictingPackages,
             candidateBundle = candidateBundle,
             fatalError = null
         )
+    }
+
+    /** A dedicated splash screen, one exact app-owned resource ID, no selectors or configurable actions. */
+    private fun scopedRule(obj: Map<String, Any?>): AppSkipRule? {
+        if (obj.keys != setOf("packageName", "appName", "viewIds", "scope")) return null
+        val pkg = obj["packageName"] as? String ?: return null
+        val name = obj["appName"] as? String ?: return null
+        if (!isValidPackageName(pkg) || isProtectedPackage(pkg) || name.isBlank() || name.length > 64) return null
+        val scope = obj["scope"] as? Map<*, *> ?: return null
+        if (scope.keys != setOf("activityName", "versionName", "evidenceViewId")) return null
+        val activity = scope["activityName"] as? String ?: return null
+        val version = scope["versionName"] as? String ?: return null
+        if (!Regex("[0-9A-Za-z.][0-9A-Za-z._+-]{0,39}").matches(version)) return null
+        val evidence = scope["evidenceViewId"] as? String ?: return null
+        if (!isValidViewId(evidence) || !evidence.startsWith("$pkg:id/")) return null
+        if (activity.length > 200 || !Regex("^[a-zA-Z_][a-zA-Z0-9_]*(\\.[a-zA-Z_][a-zA-Z0-9_]*)+").matches(activity) ||
+            activity.substringAfterLast('.') !in setOf("SplashActivity", "SplashAdActivity", "AdvertisementActivity")) return null
+        val id = (obj["viewIds"] as? List<*>)?.singleOrNull() as? String ?: return null
+        if (!isValidViewId(id) || !id.startsWith("$pkg:id/") ||
+            !id.substringAfter(":id/").contains("skip", ignoreCase = true)) return null
+        if (id == evidence) return null
+        return AppSkipRule(pkg, name, setOf(id), scopedSplash = ScopedSplash(activity, version, evidence))
     }
 
     internal fun isValidPackageName(packageName: String): Boolean {
@@ -446,7 +488,8 @@ object RuleMerger {
 
         val enabledExternalPackages = HashSet<String>()
         for (pkg in externalMap.keys) {
-            if (ruleKeyFor(RuleSource.EXTERNAL, pkg) !in disabledRuleKeys) {
+            if (ruleKeyFor(RuleSource.EXTERNAL, pkg) !in disabledRuleKeys &&
+                !(externalMap[pkg]?.scopedSplash != null && pkg in builtinMap)) {
                 enabledExternalPackages.add(pkg)
             }
         }
@@ -462,9 +505,10 @@ object RuleMerger {
                     source = RuleSource.EXTERNAL,
                     viewIds = extRule.viewIds,
                     keywords = extRule.keywords,
-                    enabled = key !in disabledRuleKeys,
+                    enabled = pkg in enabledExternalPackages,
                     conflictsWithBuiltin = builtinMap.containsKey(pkg),
-                    overriddenByExternal = false
+                    overriddenByExternal = false,
+                    scopedSplash = extRule.scopedSplash
                 )
             )
         }
@@ -534,7 +578,10 @@ object ExternalRuleJsonCodec {
                 put("packageName", rule.packageName)
                 put("appName", rule.appName)
                 put("viewIds", rule.viewIds.toList())
-                put("keywords", rule.keywords)
+                if (rule.scopedSplash != null) put("scope", linkedMapOf(
+                    "activityName" to rule.scopedSplash.activityName, "versionName" to rule.scopedSplash.versionName,
+                    "evidenceViewId" to rule.scopedSplash.evidenceViewId))
+                else put("keywords", rule.keywords)
             }
         }
         return GovernanceJson.stringify(root)
@@ -556,7 +603,7 @@ object ExternalRuleJsonCodec {
         @Suppress("UNCHECKED_CAST")
         val root = parsed as? Map<String, Any?> ?: return null
         val schemaVersion = when (val rawSchema = root["schemaVersion"]) {
-            is Long -> rawSchema.toInt()
+            is Long -> rawSchema.takeIf { it in 1..ExternalRuleParserAndValidator.SUPPORTED_SCHEMA_VERSION.toLong() }?.toInt() ?: return null
             is Int -> rawSchema
             else -> return null
         }
@@ -570,6 +617,13 @@ object ExternalRuleJsonCodec {
             is Int -> rawTs.toLong()
             else -> return null
         }
+        if (schemaVersion == 2) {
+            val emptyBase = SkipRuleConfig(globalSkipKeywords = emptyList(), excludedSkipPhrases = emptyList(),
+                jumpDialogHints = emptyList(), jumpDialogSafeTargetHints = emptyList(),
+                jumpDialogCancelLabels = emptyList(), defaultSafeBridgePackages = emptySet(), appRulesByPackage = emptyMap())
+            return ExternalRuleParserAndValidator.parseAndValidate(raw, emptyBase, nowMs = importedAtMs).candidateBundle
+        }
+        if (root.keys.any { it !in setOf("schemaVersion", "bundleName", "bundleVersion", "importedAtMs", "appRules") }) return null
         val rawRules = root["appRules"] as? List<*> ?: return null
         if (rawRules.isEmpty() || rawRules.size > ExternalRuleParserAndValidator.MAX_RULES) {
             return null
@@ -580,6 +634,7 @@ object ExternalRuleJsonCodec {
         for (item in rawRules) {
             @Suppress("UNCHECKED_CAST")
             val obj = item as? Map<String, Any?> ?: continue
+            if (obj.keys.any { it !in setOf("packageName", "appName", "viewIds", "keywords", "tapPoint") }) continue
             val pkg = (obj["packageName"] as? String)?.trim().orEmpty()
             if (pkg.isEmpty() ||
                 ExternalRuleParserAndValidator.isProtectedPackage(pkg) ||
@@ -763,6 +818,7 @@ internal object GovernanceJson {
                 }
                 pos++
                 val value = readValue(depth)
+                if (map.containsKey(key)) throw JsonSyntaxException("Duplicate object key")
                 map[key] = value
                 skipWhitespace()
                 if (pos >= src.length) throw JsonSyntaxException("Unterminated object")

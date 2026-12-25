@@ -115,6 +115,7 @@ class QingPingAccessibilityService : AccessibilityService() {
             val now = SystemClock.elapsedRealtime()
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    scopedWindowActivity = null
                     warmResumeTracker.onScreenOff(now)
                     mistapJumpGuard.onSystemUiInterrupt()
                     ocrCoordinator?.onSessionInvalidated("screen_off")
@@ -130,6 +131,8 @@ class QingPingAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var currentActivityName: String? = null
+    private var scopedWindowActivity: String? = null
+    private var scopedWindowId: Int = -1
 
     @Volatile
     private var lastTrackedPackage: String? = null
@@ -190,6 +193,7 @@ class QingPingAccessibilityService : AccessibilityService() {
                         config.miniProgramOcrEnabled != prev.miniProgramOcrEnabled
                     if (!relevantChanged) return@collect
                     if (!config.masterEnabled || (!config.splashSkipEnabled && !config.mistapGuardEnabled)) {
+                        scopedWindowActivity = null
                         mistapJumpGuard.reset()
                         warmResumeTracker.reset()
                         cancelPendingVerification(settleAsUnverified = true, reasonCode = "protection_disabled")
@@ -231,6 +235,7 @@ class QingPingAccessibilityService : AccessibilityService() {
         val repo = QingPingApp.from(this).repository
         val config = repo.config.value
         if (!config.masterEnabled || (!config.splashSkipEnabled && !config.mistapGuardEnabled)) {
+            scopedWindowActivity = null
             mistapJumpGuard.reset()
             warmResumeTracker.reset()
             cancelPendingVerification(settleAsUnverified = true, reasonCode = "protection_disabled")
@@ -249,11 +254,14 @@ class QingPingAccessibilityService : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             eventPkg == "com.android.systemui"
         ) {
+            scopedWindowActivity = null
             mistapJumpGuard.onSystemUiInterrupt()
             warmResumeTracker.onSystemUiInterrupt(elapsedNow)
             ocrCoordinator?.onSessionInvalidated("system_ui")
             return
         }
+
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) scopedWindowActivity = null
 
         val root = rootInActiveWindow
         if (root == null) {
@@ -270,12 +278,18 @@ class QingPingAccessibilityService : AccessibilityService() {
 
         val activePkg = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: eventPkg
 
+        if (activePkg != lastActivityPackage || scopedWindowId != root.windowId) {
+            scopedWindowActivity = null
+        }
         if (activePkg != lastActivityPackage) {
             currentActivityName = null
             lastActivityPackage = activePkg
         }
         if (eventPkg == activePkg && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val clsName = event.className?.toString()
+            scopedWindowActivity = clsName?.takeIf { event.windowId == root.windowId &&
+                root.window?.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            scopedWindowId = root.windowId
             if (!clsName.isNullOrBlank() &&
                 !clsName.contains("Toast", ignoreCase = true) &&
                 !clsName.contains("Dialog", ignoreCase = true) &&
@@ -434,6 +448,12 @@ class QingPingAccessibilityService : AccessibilityService() {
         scanNodeTree(root, activePkg, elapsedNow, activeMatcher)
     }
 
+    @Suppress("DEPRECATION")
+    private fun scopedVersion(pkg: String, candidate: SkipRuleMatcher): String? {
+        if (!candidate.needsScopedVersion(pkg, scopedWindowActivity)) return null
+        return runCatching { packageManager.getPackageInfo(pkg, 0).versionName }.getOrNull()
+    }
+
     private fun scanNodeTree(
         root: AccessibilityNodeInfo,
         pkg: String,
@@ -481,7 +501,12 @@ class QingPingAccessibilityService : AccessibilityService() {
                 splashSkipEnabled = config.splashSkipEnabled,
                 mistapGuardEnabled = config.mistapGuardEnabled,
                 withinSplashWindow = effectiveSplashWindow,
-                withinMistapDialogWindow = withinDialog
+                withinMistapDialogWindow = withinDialog,
+                scopedLaunchActivity = scopedWindowActivity.takeIf {
+                    rootWindowId == scopedWindowId && !snapshotResult.hasPasswordOrEditable && snapshotResult.isComplete &&
+                        mistapJumpGuard.canTryScopedRule(pkg, elapsedNow)
+                },
+                scopedAppVersion = scopedVersion(pkg, activeMatcher)
             )
 
             if (decision == MatchDecision.None) {
@@ -535,7 +560,7 @@ class QingPingAccessibilityService : AccessibilityService() {
                     val node = snapshotResult.rawNodes.getOrNull(decision.nodeIndex)
                     perform = { done ->
                         decision.executeClick(
-                            verifiedSemanticClick = { clickCurrentSemanticNode(pkg, node, activeMatcher, decision.ruleLabel) },
+                            verifiedSemanticClick = { clickCurrentSemanticNode(pkg, node, activeMatcher, decision) },
                             legacyClick = {
                                 performClickOrGesture(
                                     node,
@@ -601,7 +626,7 @@ class QingPingAccessibilityService : AccessibilityService() {
                     windowId = rootWindowId,
                     blockType = type,
                     ruleLabel = label,
-                    ruleSource = repo.resolveRuleSourceForPackage(pkg),
+                    ruleSource = repo.resolveRuleSourceForPackage(pkg, (decision as? MatchDecision.ClickNode)?.scopedRule == true),
                     actedBounds = actedBounds,
                     wasOcr = false,
                     actionElapsedMs = SystemClock.elapsedRealtime()
@@ -619,11 +644,13 @@ class QingPingAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        scopedWindowActivity = null
         mainHandler.removeCallbacks(trailingScanRunnable)
         ocrCoordinator?.onSessionInvalidated("service_interrupt")
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        scopedWindowActivity = null
         cancelPendingVerification(settleAsUnverified = true, reasonCode = "service_unbound")
         unregisterScreenStateReceiver()
         warmResumeTracker.reset()
@@ -640,6 +667,7 @@ class QingPingAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        scopedWindowActivity = null
         cancelPendingVerification(settleAsUnverified = true, reasonCode = "service_destroyed")
         unregisterScreenStateReceiver()
         warmResumeTracker.reset()
@@ -888,7 +916,11 @@ class QingPingAccessibilityService : AccessibilityService() {
                     splashSkipEnabled = true,
                     mistapGuardEnabled = false,
                     withinSplashWindow = true,
-                    withinMistapDialogWindow = false
+                    withinMistapDialogWindow = false,
+                    scopedLaunchActivity = scopedWindowActivity.takeIf {
+                        observedWindowId == scopedWindowId && !fresh.hasPasswordOrEditable && fresh.isComplete
+                    },
+                    scopedAppVersion = scopedVersion(snapshot.sourcePackage, activeMatcher)
                 )
                 when (rematch) {
                     is MatchDecision.ClickNode -> {
@@ -1130,8 +1162,9 @@ class QingPingAccessibilityService : AccessibilityService() {
     }
 
     // Re-match the current window. A stale node may have been recycled into the VIP or ordinary UI.
-    private fun clickCurrentSemanticNode(pkg: String, original: AccessibilityNodeInfo?, matcher: SkipRuleMatcher, ruleLabel: String): Boolean {
+    private fun clickCurrentSemanticNode(pkg: String, original: AccessibilityNodeInfo?, matcher: SkipRuleMatcher, decision: MatchDecision.ClickNode): Boolean {
         val config = QingPingApp.from(this).repository.config.value
+        if (!config.masterEnabled || !config.splashSkipEnabled) return false
         if (original == null || !isWithinEffectiveSplashWindow(pkg, SystemClock.elapsedRealtime(), config)) return false
         val root = rootInActiveWindow ?: return false
         if (root.packageName?.toString() != pkg || root.windowId != original.windowId ||
@@ -1143,12 +1176,17 @@ class QingPingAccessibilityService : AccessibilityService() {
         try {
             val (w, h) = getRealScreenSize()
             val verified = matcher.findMatch(pkg, currentActivityName, fresh.nodes, w, h,
-                splashSkipEnabled = true, mistapGuardEnabled = false, withinSplashWindow = true) as? MatchDecision.ClickNode
+                splashSkipEnabled = true, mistapGuardEnabled = false, withinSplashWindow = true,
+                scopedLaunchActivity = scopedWindowActivity.takeIf {
+                    root.windowId == scopedWindowId && !fresh.hasPasswordOrEditable && fresh.isComplete &&
+                        mistapJumpGuard.canTryScopedRule(pkg, SystemClock.elapsedRealtime())
+                }, scopedAppVersion = scopedVersion(pkg, matcher)) as? MatchDecision.ClickNode
                 ?: return false
-            if (!verified.semanticOnly || verified.ruleLabel != ruleLabel) return false
+            if (!verified.semanticOnly || verified.ruleLabel != decision.ruleLabel || verified.scopedRule != decision.scopedRule) return false
             val target = fresh.rawNodes.getOrNull(verified.nodeIndex) ?: return false
-            return target == original && target.isVisibleToUser && target.isEnabled && target.isClickable &&
-                target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            if (target != original || !target.isVisibleToUser || !target.isEnabled || !target.isClickable) return false
+            if (decision.scopedRule && !mistapJumpGuard.reserveScopedAttempt(pkg, SystemClock.elapsedRealtime())) return false
+            return target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         } finally {
             fresh.recycleLegacyNodes()
         }

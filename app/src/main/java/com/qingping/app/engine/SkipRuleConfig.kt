@@ -9,12 +9,15 @@ data class NormalizedTapPoint(
     val activityHint: String
 )
 
+data class ScopedSplash(val activityName: String, val versionName: String, val evidenceViewId: String)
+
 data class AppSkipRule(
     val packageName: String,
     val appName: String,
     val viewIds: Set<String> = emptySet(),
     val keywords: List<String> = emptyList(),
-    val tapPoint: NormalizedTapPoint? = null
+    val tapPoint: NormalizedTapPoint? = null,
+    val scopedSplash: ScopedSplash? = null
 )
 
 data class SkipRuleConfig(

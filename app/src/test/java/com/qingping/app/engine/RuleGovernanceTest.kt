@@ -304,7 +304,8 @@ class RuleGovernanceTest {
         """.trimIndent()
 
         val preview = ExternalRuleParserAndValidator.parseAndValidate(raw, builtin)
-        assertNotNull(preview.candidateBundle)
+        assertNotNull(preview.fatalError)
+        assertNull(preview.candidateBundle)
 
         val merged = RuleMerger.merge(
             builtinConfig = builtin,
@@ -318,7 +319,7 @@ class RuleGovernanceTest {
         assertEquals(builtin.jumpDialogSafeTargetHints, merged.effectiveConfig.jumpDialogSafeTargetHints)
         assertEquals(builtin.jumpDialogCancelLabels, merged.effectiveConfig.jumpDialogCancelLabels)
         assertEquals(builtin.defaultSafeBridgePackages, merged.effectiveConfig.defaultSafeBridgePackages)
-        assertEquals(3, merged.activeCount)
+        assertEquals(2, merged.activeCount)
     }
 
     @Test

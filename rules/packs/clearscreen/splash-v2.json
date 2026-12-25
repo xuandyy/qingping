@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 2,
+  "bundleName": "净屏 · 限定开屏规则（精选）",
+  "bundleVersion": "1.0",
+  "appRules": [
+    {
+      "packageName": "com.meizu.flyme.flymebbs",
+      "appName": "魅族社区",
+      "viewIds": [
+        "com.meizu.flyme.flymebbs:id/tv_skip"
+      ],
+      "scope": {
+        "activityName": "com.meizu.myplus.ui.splash.SplashActivity",
+        "versionName": "6.5.0",
+        "evidenceViewId": "com.meizu.flyme.flymebbs:id/iv_ad_img"
+      }
+    },
+    {
+      "packageName": "com.didikee.gifparser",
+      "appName": "GIF助手",
+      "viewIds": [
+        "com.didikee.gifparser:id/skip_view"
+      ],
+      "scope": {
+        "activityName": "com.gif.SplashAdActivity",
+        "versionName": "3.6.4",
+        "evidenceViewId": "com.didikee.gifparser:id/splash_container"
+      }
+    },
+    {
+      "packageName": "com.baidu.baike",
+      "appName": "百度百科",
+      "viewIds": [
+        "com.baidu.baike:id/btn_skip"
+      ],
+      "scope": {
+        "activityName": "com.baidu.baike.activity.SplashActivity",
+        "versionName": "5.3.8.0",
+        "evidenceViewId": "com.baidu.baike:id/iv_splash"
+      }
+    }
+  ]
+}

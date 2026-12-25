@@ -46,12 +46,12 @@ class ExternalPackCompatibilityTest {
         }
     }
 
-    @Test fun foreignActivityAndTimeFieldsDoNotConfineAnImportedId() {
-        // A syntactically successful preview does not guarantee semantic compatibility.
-        val m = matcher(""","activityIds":["example.OnlyHere"],"matchTime":1""")
-        assertTrue(runMatch(m, activity = "example.Different") is MatchDecision.ClickNode)
-        assertEquals(MatchDecision.None, runMatch(m, window = false))
-        assertTrue(runMatch(m, activity = "example.AdActivity", window = false) is MatchDecision.ClickNode)
+    @Test fun rejectsForeignActivityAndTimeFieldsInsteadOfDroppingThem() {
+        val raw = """{"schemaVersion":1,"appRules":[{"packageName":"$pkg","viewIds":["$id"],
+            "activityIds":["example.OnlyHere"],"matchTime":1}]}"""
+        val preview = ExternalRuleParserAndValidator.parseAndValidate(raw, base)
+        assertEquals(0, preview.acceptedCount)
+        assertEquals(null, preview.candidateBundle)
     }
 
     @Test fun nodeIdDoesNotRequireTheMatchedChildItselfToBeClickable() {

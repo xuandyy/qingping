@@ -1,6 +1,7 @@
 package com.qingping.app.engine.rules
 
 import com.qingping.app.engine.AppSkipRule
+import com.qingping.app.engine.ScopedSplash
 import com.qingping.app.engine.SkipRuleConfig
 import com.qingping.app.model.RuleSource
 
@@ -15,7 +16,8 @@ data class GovernedAppRule(
     val keywords: List<String>,
     val enabled: Boolean,
     val conflictsWithBuiltin: Boolean,
-    val overriddenByExternal: Boolean
+    val overriddenByExternal: Boolean,
+    val scopedSplash: ScopedSplash? = null
 )
 
 data class ExternalRuleBundle(

@@ -25,6 +25,7 @@ class MisTapJumpGuard(
     private var currentForegroundPackage: String? = null
     private var currentEnteredAtMs: Long = 0L
     private var advertisedSource: String? = null
+    private var scopedAttempted = false
     private var lastPullbackAtMs: Long = Long.MIN_VALUE / 2
 
     @Synchronized
@@ -88,6 +89,7 @@ class MisTapJumpGuard(
         advertisedSource = null
         currentForegroundPackage = newPackage
         currentEnteredAtMs = elapsedNowMs
+        scopedAttempted = false
         return PullbackDecision.Allow
     }
 
@@ -112,6 +114,17 @@ class MisTapJumpGuard(
         if (fg != packageName || currentEnteredAtMs <= 0L) return false
         val elapsed = elapsedNowMs - currentEnteredAtMs
         return elapsed in 0L..splashWindowMs
+    }
+
+    @Synchronized
+    fun canTryScopedRule(packageName: String, elapsedNowMs: Long): Boolean =
+        !scopedAttempted && isWithinSplashWindow(packageName, elapsedNowMs)
+
+    @Synchronized
+    fun reserveScopedAttempt(packageName: String, elapsedNowMs: Long): Boolean {
+        if (!canTryScopedRule(packageName, elapsedNowMs)) return false
+        scopedAttempted = true
+        return true
     }
 
     @Synchronized

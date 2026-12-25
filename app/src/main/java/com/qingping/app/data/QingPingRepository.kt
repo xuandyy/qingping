@@ -209,9 +209,10 @@ class QingPingRepository(context: Context, private val db: QingPingDatabaseHelpe
         return reset
     }
 
-    fun resolveRuleSourceForPackage(packageName: String): RuleSource {
+    fun resolveRuleSourceForPackage(packageName: String, scopedRuleMatched: Boolean = false): RuleSource {
         val hasEnabledExternal = _mergedRuleState.value.governedRules.any {
-            it.packageName == packageName && it.source == RuleSource.EXTERNAL && it.enabled
+            it.packageName == packageName && it.source == RuleSource.EXTERNAL && it.enabled &&
+                (it.scopedSplash == null || scopedRuleMatched)
         }
         return if (hasEnabledExternal) RuleSource.EXTERNAL else RuleSource.BUILTIN
     }

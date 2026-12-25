@@ -27,7 +27,8 @@ data class UiNodeSnapshot(
     val isClickable: Boolean,
     val isVisibleToUser: Boolean,
     val isEnabled: Boolean,
-    val parentIndex: Int
+    val parentIndex: Int,
+    val childCount: Int? = null
 ) {
     /** 同时返回 text 与 contentDescription，避免 text="3" 时漏掉 contentDescription="跳过广告" */
     val candidateLabels: List<String>
@@ -49,7 +50,8 @@ data class UiNodeSnapshot(
 data class SnapshotResult(
     val nodes: List<UiNodeSnapshot>,
     val rawNodes: List<AccessibilityNodeInfo>,
-    val hasPasswordOrEditable: Boolean = false
+    val hasPasswordOrEditable: Boolean = false,
+    val isComplete: Boolean = true
 ) {
     fun recycleLegacyNodes() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -73,9 +75,16 @@ object AccessibilityNodeMapper {
         val rawNodes = ArrayList<AccessibilityNodeInfo>(64)
         val rect = Rect()
         var hasPasswordOrEditable = false
+        var isComplete = true
 
         fun traverse(node: AccessibilityNodeInfo, parentIndex: Int, depth: Int) {
-            if (depth > MAX_DEPTH || snapshots.size >= MAX_NODES) return
+            if (depth > MAX_DEPTH || snapshots.size >= MAX_NODES) {
+                isComplete = false
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    @Suppress("DEPRECATION") node.recycle()
+                }
+                return
+            }
             val currentIndex = snapshots.size
             if (node.isPassword || node.isEditable) {
                 hasPasswordOrEditable = true
@@ -97,20 +106,28 @@ object AccessibilityNodeMapper {
                     isClickable = node.isClickable,
                     isVisibleToUser = node.isVisibleToUser,
                     isEnabled = node.isEnabled,
-                    parentIndex = parentIndex
+                    parentIndex = parentIndex,
+                    childCount = node.childCount
                 )
             )
             rawNodes.add(node)
 
             val childCount = node.childCount
             for (i in 0 until childCount) {
-                if (snapshots.size >= MAX_NODES) break
-                val child = node.getChild(i) ?: continue
+                if (snapshots.size >= MAX_NODES) {
+                    isComplete = false
+                    break
+                }
+                val child = node.getChild(i)
+                if (child == null) {
+                    isComplete = false
+                    continue
+                }
                 traverse(child, currentIndex, depth + 1)
             }
         }
 
         traverse(root, parentIndex = -1, depth = 0)
-        return SnapshotResult(snapshots, rawNodes, hasPasswordOrEditable = hasPasswordOrEditable)
+        return SnapshotResult(snapshots, rawNodes, hasPasswordOrEditable = hasPasswordOrEditable, isComplete = isComplete)
     }
 }

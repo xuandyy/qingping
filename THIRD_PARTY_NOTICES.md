@@ -18,3 +18,7 @@
 设计参考：[Android-Touch-Helper](https://github.com/zfdang/Android-Touch-Helper)。保留其 [MIT 版权与完整许可](licenses/Android-Touch-Helper-MIT.txt)；此致谢不声称直接复用了特定源码。也感谢 [Bypass Ads](https://github.com/cuppur/bypass-ads) 在诊断、规则治理方面提供的设计参考。公开发行不包含未经授权转载的第三方规则包。
 
 第三方软件的许可证、版权声明和适用条款以其上游版本为准；发布附件同时提供本文件及引用的各许可证。
+
+## 独立外部规则（不随 APK 分发）
+
+[净屏 ClearScreen 精选规则](rules/packs/clearscreen/NOTICE.md) 来自公开、明确独立编写的 MIT 开屏条件，规则包保留 [完整原 MIT 许可证](rules/packs/clearscreen/LICENSE-MIT.txt)；仅作为仓库中的独立可选文件分发，并不改变清屏自有代码许可。

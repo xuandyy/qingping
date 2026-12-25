@@ -8,7 +8,8 @@ sealed interface MatchDecision {
         val bounds: UiRect,
         val blockType: BlockType,
         val ruleLabel: String,
-        val semanticOnly: Boolean = false
+        val semanticOnly: Boolean = false,
+        val scopedRule: Boolean = false
     ) : MatchDecision
 
     data class TapNormalized(
@@ -45,6 +46,9 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
         "AdSplashActivity",
         "AdsSplashActivity"
     )
+    fun needsScopedVersion(packageName: String, activity: String?): Boolean =
+        activity != null && rules.appRulesByPackage[packageName]?.scopedSplash?.activityName == activity
+
     fun isAdActivity(name: String?): Boolean = name?.substringAfterLast('.') in adActivityNames
 
     private val closeCountdown = Regex("""^关闭\s*[0-9]\s*(?:秒|[sS])?$""")
@@ -164,7 +168,9 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
         splashSkipEnabled: Boolean,
         mistapGuardEnabled: Boolean,
         withinSplashWindow: Boolean = true,
-        withinMistapDialogWindow: Boolean = true
+        withinMistapDialogWindow: Boolean = true,
+        scopedLaunchActivity: String? = null,
+        scopedAppVersion: String? = null
     ): MatchDecision {
         if (nodes.isEmpty()) return MatchDecision.None
 
@@ -201,8 +207,30 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
                 BlockType.SPLASH_SKIP, "去哪儿 · 开屏广告关闭倒计时")
         }
 
+        // Scoped opt-in packs never broaden legacy keywords, parent clicks, or gesture fallback.
+        val scoped = appRule?.scopedSplash
+        if (scoped != null && scoped.activityName == scopedLaunchActivity && scopedLaunchActivity == activityName &&
+            scoped.versionName == scopedAppVersion &&
+            nodes.any { it.viewId == scoped.evidenceViewId && it.isVisibleToUser && it.bounds.isNonEmpty } &&
+            withinSplashWindow && !hasProtectedAccessibilitySignal(nodes) &&
+            !isSplashTemplateSafetyVetoed(packageName, nodes, screenWidth, screenHeight) &&
+            hasLaunchAdEvidence(nodes) && !hasNormalAppNavigationUi(nodes, screenWidth, screenHeight)) {
+            val candidates = nodes.filter { n ->
+                n.isVisibleToUser && n.isEnabled && n.isClickable && n.viewId in appRule.viewIds &&
+                    n.className == "android.widget.TextView" && n.childCount == 0 &&
+                    isReasonableButtonBounds(n.bounds, screenWidth, screenHeight) &&
+                    n.candidateLabels.none { isExcludedPhrase(it) } &&
+                    n.text?.let { it.length <= 14 && it.contains("跳过") && countdownSkipRegex.matches(it) } == true
+            }
+            if (candidates.size == 1) {
+                val n = candidates.single()
+                return MatchDecision.ClickNode(n.index, n.bounds, BlockType.SPLASH_SKIP,
+                    "限定开屏规则 · ${appRule.appName}", semanticOnly = true, scopedRule = true)
+            }
+        }
+
         // 2. 应用专属控件 ID 精确匹配（仅在开屏窗/开屏页内执行，防止误点应用内正常关闭按钮）
-        if (appRule != null && appRule.viewIds.isNotEmpty()) {
+        if (appRule != null && appRule.scopedSplash == null && appRule.viewIds.isNotEmpty()) {
             val matched = nodes.firstOrNull { node ->
                 node.isVisibleToUser &&
                     node.isEnabled &&

@@ -445,7 +445,7 @@ private fun GovernedRuleRow(
                 )
                 if (rule.conflictsWithBuiltin) {
                     RuleBadge(
-                        label = "覆盖内置",
+                        label = if (rule.scopedSplash == null) "覆盖内置" else "冲突 · 保留内置",
                         background = colors.pendingBg,
                         foreground = colors.pendingText
                     )
@@ -459,7 +459,8 @@ private fun GovernedRuleRow(
             }
             Spacer(modifier = Modifier.height(3.dp))
             Text(
-                text = "控件 ${rule.viewIds.size} · 关键词 ${rule.keywords.size}",
+                text = rule.scopedSplash?.let { "限定开屏 · 仅应用版本 ${it.versionName}" }
+                    ?: "控件 ${rule.viewIds.size} · 关键词 ${rule.keywords.size}",
                 color = colors.inkSecondary,
                 fontSize = 11.sp,
                 style = TextStyle(fontFeatureSettings = "tnum")
