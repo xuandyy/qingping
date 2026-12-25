@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +60,7 @@ import com.qingping.app.service.KeepAliveInspector
 import com.qingping.app.ui.MainUiState
 import com.qingping.app.ui.components.AppIconBox
 import com.qingping.app.ui.components.CobaltSwitch
+import com.qingping.app.ui.components.rememberBottomSheetListNestedScrollConnection
 import com.qingping.app.ui.components.HairlineDivider
 import com.qingping.app.ui.components.RuleGovernanceSheet
 import com.qingping.app.ui.components.SectionLabel
@@ -1124,6 +1127,8 @@ private fun WhitelistPickerSheet(
     val colors = LocalQingPingColors.current
     val haptic = LocalHapticFeedback.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val listState = rememberLazyListState()
+    val listNestedScroll = rememberBottomSheetListNestedScrollConnection(listState)
     var query by remember { mutableStateOf("") }
     var showSystemApps by remember { mutableStateOf(false) }
 
@@ -1235,9 +1240,13 @@ private fun WhitelistPickerSheet(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
+                    overscrollEffect = null,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(360.dp)
+                        .weight(1f, fill = false)
+                        .heightIn(min = 160.dp, max = 360.dp)
+                        .nestedScroll(listNestedScroll)
                 ) {
                     itemsIndexed(filtered, key = { _, item -> item.packageName }) { idx, app ->
                         val isProtected = app.packageName in state.config.whitelistPackages

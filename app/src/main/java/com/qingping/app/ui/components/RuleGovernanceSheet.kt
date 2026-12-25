@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -38,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -73,6 +75,8 @@ fun RuleGovernanceSheet(
     val colors = LocalQingPingColors.current
     val haptic = LocalHapticFeedback.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val listState = rememberLazyListState()
+    val listNestedScroll = rememberBottomSheetListNestedScrollConnection(listState)
 
     var query by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(RuleFilter.ALL) }
@@ -300,9 +304,13 @@ fun RuleGovernanceSheet(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
+                    overscrollEffect = null,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(340.dp)
+                        .weight(1f, fill = false)
+                        .heightIn(min = 160.dp, max = 340.dp)
+                        .nestedScroll(listNestedScroll)
                 ) {
                     itemsIndexed(filteredRules, key = { _, rule -> rule.ruleKey }) { idx, rule ->
                         GovernedRuleRow(

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
@@ -30,11 +31,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qingping.app.data.InstalledAppResolver
@@ -230,6 +235,43 @@ fun AppIconBox(
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold
             )
+        }
+    }
+}
+
+/**
+ * 底部弹窗内列表的嵌套滑动保护：
+ * - 吸收列表滑到底部后的多余位移与甩动速度（available.y < 0），防止透传给外层 ModalBottomSheet 触发弹簧反复颤动；
+ * - 吸收列表惯性回顶阶段的剩余速度，避免甩动回顶时误触弹窗回弹或关闭；
+ * - 保留“列表已停在最顶部且用户手指主动下拉”时把下拉动作交给外层弹窗关闭的自然手感。
+ */
+@Composable
+fun rememberBottomSheetListNestedScrollConnection(
+    listState: LazyListState
+): NestedScrollConnection = remember(listState) {
+    object : NestedScrollConnection {
+        override fun onPostScroll(
+            consumed: Offset,
+            available: Offset,
+            source: NestedScrollSource
+        ): Offset {
+            if (available.y < 0f) {
+                return Offset(0f, available.y)
+            }
+            if (available.y > 0f && (source != NestedScrollSource.UserInput || listState.canScrollBackward)) {
+                return Offset(0f, available.y)
+            }
+            return Offset.Zero
+        }
+
+        override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+            if (available.y < 0f) {
+                return Velocity(0f, available.y)
+            }
+            if (available.y > 0f && (listState.canScrollBackward || consumed.y != 0f)) {
+                return Velocity(0f, available.y)
+            }
+            return Velocity.Zero
         }
     }
 }
