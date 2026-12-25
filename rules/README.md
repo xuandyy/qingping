@@ -1,12 +1,47 @@
 # 外部开屏规则：哪些能安全转成清屏原生格式？
 
-**新增可选限定开屏规则包（schema v2）**：[净屏精选规则及许可](packs/clearscreen/NOTICE.md)，[下载 JSON](packs/clearscreen/splash-v2.json)。自 v1.1.1 起正式支持 v2（旧版 v1.1.0 APK 不支持）；不会自动更新或内置到安装包。24 个内置应用规则保持不变。
+**新增可选限定开屏规则包（schema v2）**：[净屏精选规则及许可](packs/clearscreen/NOTICE.md)，[下载 JSON](packs/clearscreen/splash-v2.json)。自 v1.1.1 起支持 v2（旧版 v1.1.0 APK 不支持），自 **v1.2.0** 起扩充 `ocrRules` 并支持一键导入/导出；不会自动更新或内置到安装包。24 个内置应用规则保持不变。
 
 ## 使用方式与范围
 
-从上方链接保存 Raw JSON 到手机文件目录，在清屏中进入「设置 → 规则治理与外部导入 → 导入」，预览通过校验的条目后确认；可逐条禁用或清空外部包。导入同一文件是替换外部包，不是叠加。如已有自定义外部包，请先备份其原文件。
+从上方链接保存 Raw JSON 到手机文件目录，在清屏中进入「设置 → 规则治理与外部导入 → 规则管理与自定义词」，点击导入并预览通过校验的条目后确认；可逐条禁用或清空外部包，也可在「OCR 自定义词」标签一键导出自定义规则包（v2 JSON）。导入同一文件是替换外部包，不是叠加。如已有自定义外部包，请先备份其原文件。
 
-v2 支持 `packageName`、`appName`、多个合法 `viewIds`、`keywords` 与**可选的 `scope`**（`activityName`、`versionName`、`evidenceViewId` 均为可选，未填的项不做硬性限制，支持任意合法类名与混淆控件 ID）。所有外部规则仍坚守安全底线：仅在开屏保护窗内生效，禁止受保护系统/支付/微信包名、禁止固定坐标（`tapPoint`）、禁止高危词，且在受保护页面或正常应用导航界面自动拦截不点击。与内置规则同包名时允许预览并覆盖内置（禁用外部规则后立即回退内置）；单条不合格仅跳过该条并展示原因，不再因一条异常拒收整份文件。v1 合规规则继续兼容，未知字段不再静默忽略。
+v2 支持 `appRules`（含 `packageName`、`appName`、多个合法 `viewIds`、`keywords` 与**可选的 `scope`**，`activityName`、`versionName`、`evidenceViewId` 均为可选）以及 **v1.2.0 新增的 `ocrRules`**（仅含包名/全局标记、跳过词、广告证据词与粗略区域，不含任何截图或纯坐标）。所有外部规则与本地自定义词均受写死的三道底层安全护栏约束：**① 敏感/受保护页面一票否决；② 危险词与高风险通用词禁止作为跳过词；③ 坚决不做纯盲点坐标点击**（拒绝 `tapPoint`、`x`/`y`、`bounds`、`rect`、`coordinates` 等任何坐标字段）。与内置规则同包名时允许预览并覆盖内置（禁用外部规则后立即回退内置）；单条不合格仅跳过该条并展示原因，不再因一条异常拒收整份文件。v1 合规规则继续兼容，未知字段不再静默忽略。
+
+## schema v2 `ocrRules` 字段说明（v1.2.0+）
+
+v2 根对象除原有 `schemaVersion`（须为 `2`）、`bundleName` / `name`、`bundleVersion` / `version`、`importedAtMs`、`appRules` 外，支持可选的 `ocrRules` 数组（上限 200 条；`appRules` 与 `ocrRules` 至少须有一条有效规则，允许只含 `ocrRules`）。一键导入/导出仅包含文本词条与粗略区域提示，**绝不包含截图或像素坐标**。
+
+`ocrRules` 单条对象仅允许以下 5 个字段（未知字段或任意坐标键如 `tapPoint`、`x`、`y`、`tapX`、`tapY`、`bounds`、`rect`、`coordinates` 会导致该条被拒绝）：
+
+| 字段 | 类型 | 必填 | 说明与校验规则 |
+| --- | --- | --- | --- |
+| `packageName` | `string \| null` | 否 | 目标应用包名；省略、`null`、空串或 `"*"` 表示全局生效。指定包名时须符合合法包名格式，且禁止受保护系统/支付/银行/微信/支付宝/清屏自身包名；同一规则包内作用域不可重复。 |
+| `appName` | `string` | 否 | 展示用应用名称，最长 64 字符。 |
+| `skipKeywords` | `string[]` | 否* | 补充跳过词，单条最多 10 个，每词 2–12 字符，须含字母/汉字且无控制字符；禁止高危词、商业诱导词、通用导航词及内置安全排除短语。 |
+| `adEvidenceKeywords` | `string[]` | 否* | 补充广告证据词，单条最多 15 个，每词 2–16 字符，须含字母/汉字且无控制字符；禁止常见应用导航/弹窗通用词（如“首页”“我的”“确定”“跳过”等）。 |
+| `regionHint` | `string` | 否 | 跳过按钮粗略区域提示，省略或 `null` 时默认为 `any_top`。仅接受：`any_top`（顶部区域）、`top_right`（右上角）、`top_center`（顶部居中）、`top_left`（左上角）、`bottom_right`（右下角）。 |
+
+\* `skipKeywords` 与 `adEvidenceKeywords` 至少须有一项包含通过安全校验的词条。
+
+最小示例：
+
+```json
+{
+  "schemaVersion": 2,
+  "bundleName": "自定义 OCR 规则示例",
+  "bundleVersion": "1.0",
+  "ocrRules": [
+    {
+      "packageName": "com.example.demo",
+      "appName": "示例应用",
+      "skipKeywords": ["略过广告"],
+      "adEvidenceKeywords": ["品牌特约"],
+      "regionHint": "top_right"
+    }
+  ]
+}
+```
 
 本批引用净屏项目明确独立编写的 reviewed-360.json 规则，而不是宽松社区导入摘要。三条都提供完整独立条件及版本；不包含需要层级关系、其他动作、未知条件的条目。不宣称第三方实机命中，实际样本仅用于溯源。原许可证与详细来源位于包目录。
 

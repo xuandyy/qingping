@@ -22,6 +22,7 @@ import com.qingping.app.QingPingApp
 import com.qingping.app.engine.AccessibilityNodeMapper
 import com.qingping.app.engine.ActionOutcomeVerifier
 import com.qingping.app.engine.CooldownTracker
+import com.qingping.app.engine.ImageViewerContextDetector
 import com.qingping.app.engine.MatchDecision
 import com.qingping.app.engine.MisTapJumpGuard
 import com.qingping.app.engine.NoEffectEscalationDirective
@@ -498,6 +499,10 @@ class QingPingAccessibilityService : AccessibilityService() {
         val rootWindowId = root.windowId
         val snapshotResult = AccessibilityNodeMapper.capture(root)
         try {
+            if (ImageViewerContextDetector.isImageViewerContext(pkg, currentActivityName, snapshotResult.nodes)) {
+                ocrCoordinator?.onLayer1SafetyVeto()
+                return
+            }
             val (screenW, screenH) = getRealScreenSize()
             val hasA11yAdEvidence = activeMatcher.hasLaunchAdEvidence(snapshotResult.nodes)
             val isAdAct = activeMatcher.isAdActivity(currentActivityName)
@@ -555,7 +560,8 @@ class QingPingAccessibilityService : AccessibilityService() {
                         onTapDecision = { sessionId, targetPkg, ocrDecision ->
                             handleOcrTapDecision(sessionId, targetPkg, ocrDecision)
                         },
-                        isMiniProgramHost = isMiniProgram
+                        isMiniProgramHost = isMiniProgram,
+                        customOcrRules = repo.mergedRuleState.value.effectiveCustomOcrRules
                     )
                 }
             }
@@ -1466,6 +1472,7 @@ class QingPingAccessibilityService : AccessibilityService() {
         val fresh = AccessibilityNodeMapper.capture(root)
         val blockedByFreshTree = try {
             fresh.hasPasswordOrEditable ||
+                ImageViewerContextDetector.isImageViewerContext(targetPackage, currentActivityName, fresh.nodes) ||
                 activeMatcher.hasProtectedAccessibilitySignal(fresh.nodes) ||
                 activeMatcher.isSplashTemplateSafetyVetoed(targetPackage, fresh.nodes, screenW, screenH)
         } finally {

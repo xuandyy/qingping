@@ -25,7 +25,8 @@ data class ExternalRuleBundle(
     val bundleName: String,
     val bundleVersion: String,
     val importedAtMs: Long,
-    val rules: List<AppSkipRule>
+    val rules: List<AppSkipRule>,
+    val ocrRules: List<CustomOcrRule> = emptyList()
 )
 
 data class RejectedRuleEntry(
@@ -40,8 +41,12 @@ data class RuleImportPreview(
     val rejectedEntries: List<RejectedRuleEntry>,
     val conflictingPackages: List<String>,
     val candidateBundle: ExternalRuleBundle?,
-    val fatalError: String? = null
-)
+    val fatalError: String? = null,
+    val acceptedOcrCount: Int = 0
+) {
+    val totalAcceptedCount: Int
+        get() = acceptedCount + acceptedOcrCount
+}
 
 data class MergedRuleState(
     val effectiveConfig: SkipRuleConfig,
@@ -53,5 +58,8 @@ data class MergedRuleState(
     val activeCount: Int,
     val externalBundleName: String? = null,
     val externalBundleVersion: String? = null,
-    val externalImportedAtMs: Long? = null
+    val externalImportedAtMs: Long? = null,
+    val localCustomOcrRules: List<CustomOcrRule> = emptyList(),
+    val externalOcrRules: List<CustomOcrRule> = emptyList(),
+    val effectiveCustomOcrRules: List<CustomOcrRule> = emptyList()
 )

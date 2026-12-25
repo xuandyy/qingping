@@ -164,9 +164,12 @@ class OcrPipelineInstrumentedTest {
     @Test
     fun evaluateOptionalExternalSamplesIfProvided() = runBlocking {
         val sampleDirPath = InstrumentationRegistry.getArguments().getString("ocrSampleDir")
-        assumeTrue("Optional OCR sample evaluation skipped: ocrSampleDir not provided", !sampleDirPath.isNullOrBlank())
+        if (sampleDirPath.isNullOrBlank()) {
+            Log.i(TAG, "Optional OCR sample evaluation skipped: ocrSampleDir not provided")
+            return@runBlocking
+        }
 
-        val sampleDir = File(sampleDirPath!!)
+        val sampleDir = File(sampleDirPath)
         val files = sampleDir.listFiles { file ->
             file.isFile && (
                 file.name.endsWith(".jpg", ignoreCase = true) ||
@@ -180,7 +183,7 @@ class OcrPipelineInstrumentedTest {
             Log.i(TAG, emptyMsg)
             println(emptyMsg)
             sendStatusLine(instrumentation, emptyMsg)
-            assumeTrue(emptyMsg, false)
+            return@runBlocking
         }
 
         val recognizer = MlKitChineseOcrRecognizer()

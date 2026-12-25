@@ -10,6 +10,7 @@ import com.qingping.app.engine.ocr.OcrSamplingGate
 import com.qingping.app.engine.ocr.OcrScreenContext
 import com.qingping.app.engine.ocr.OcrSkipDecisionEngine
 import com.qingping.app.engine.ocr.ScheduleDecision
+import com.qingping.app.engine.rules.CustomOcrRule
 import com.qingping.app.ocr.AccessibilityScreenCapture
 import com.qingping.app.ocr.LocalOcrRecognizer
 import com.qingping.app.ocr.MiniProgramOcrCornerHelper
@@ -58,6 +59,7 @@ class OcrFallbackCoordinator(
         val screenWidth: Int,
         val screenHeight: Int,
         val isMiniProgramHost: Boolean,
+        val customOcrRules: List<CustomOcrRule>,
         val onScreenshotCapableChanged: (Boolean) -> Unit,
         val onTapDecision: (sessionId: Long, packageName: String, decision: OcrMatchDecision.TapTarget) -> Unit
     )
@@ -149,7 +151,8 @@ class OcrFallbackCoordinator(
         screenHeight: Int,
         onScreenshotCapableChanged: (Boolean) -> Unit,
         onTapDecision: (sessionId: Long, packageName: String, decision: OcrMatchDecision.TapTarget) -> Unit,
-        isMiniProgramHost: Boolean = false
+        isMiniProgramHost: Boolean = false,
+        customOcrRules: List<CustomOcrRule> = emptyList()
     ) {
         if (closed) return
         if (hasProtectedAccessibilityNode) {
@@ -167,6 +170,7 @@ class OcrFallbackCoordinator(
             screenWidth = screenWidth,
             screenHeight = screenHeight,
             isMiniProgramHost = isMiniProgramHost,
+            customOcrRules = customOcrRules,
             onScreenshotCapableChanged = onScreenshotCapableChanged,
             onTapDecision = onTapDecision
         )
@@ -373,7 +377,13 @@ class OcrFallbackCoordinator(
                                 ) {
                                     null
                                 } else {
-                                    val candidates = decisionEngine.findSkipCandidates(blocks, bmpWidth, bmpHeight)
+                                    val candidates = decisionEngine.findSkipCandidates(
+                                        textBlocks = blocks,
+                                        screenWidth = bmpWidth,
+                                        screenHeight = bmpHeight,
+                                        customOcrRules = request.customOcrRules,
+                                        packageName = request.packageName
+                                    )
                                     val shapeByBlockId: Map<Int, ButtonShapeEvidence> = if (candidates.isEmpty()) {
                                         emptyMap()
                                     } else {
@@ -398,7 +408,8 @@ class OcrFallbackCoordinator(
                                             hasAccessibilityAdEvidence = request.hasAccessibilityAdEvidence,
                                             isAdActivity = request.isAdActivity,
                                             hasProtectedAccessibilityNode = request.hasProtectedAccessibilityNode,
-                                            isMiniProgramHost = request.isMiniProgramHost
+                                            isMiniProgramHost = request.isMiniProgramHost,
+                                            customOcrRules = request.customOcrRules
                                         )
                                     )
                                     scaleDecisionIfNeeded(
@@ -461,7 +472,8 @@ class OcrFallbackCoordinator(
                         is OcrMatchDecision.NoAction -> {
                             reportDiagnostic(request, OUTCOME_SKIPPED_NO_ACTION, decision.reason)
                             if (decision.reason == "protected_ui_detected" ||
-                                decision.reason == "protected_accessibility_node"
+                                decision.reason == "protected_accessibility_node" ||
+                                decision.reason == "protected_package"
                             ) {
                                 onLayer1SafetyVeto()
                             } else if (decision.reason == "normal_app_ui_detected" &&

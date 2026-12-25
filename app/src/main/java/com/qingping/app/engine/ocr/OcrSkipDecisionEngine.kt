@@ -1,12 +1,18 @@
 package com.qingping.app.engine.ocr
 
+import com.qingping.app.engine.rules.CustomOcrRule
+import com.qingping.app.engine.rules.ExternalRuleParserAndValidator
+import com.qingping.app.engine.rules.OcrCustomRuleValidator
+import com.qingping.app.engine.rules.OcrRegionHint
+import java.util.Locale
 import kotlin.math.abs
 
 enum class CandidateKind {
     EXPLICIT_AD_SKIP,
     SKIP_WITH_COUNTDOWN,
     PLAIN_SKIP,
-    BARE_COUNTDOWN
+    BARE_COUNTDOWN,
+    CUSTOM_SKIP
 }
 
 data class SkipCandidate(
@@ -27,7 +33,8 @@ class OcrSkipDecisionEngine {
 
     private data class ResolvedCandidate(
         val candidate: SkipCandidate,
-        val constituentBlockIds: Set<Int>
+        val constituentBlockIds: Set<Int>,
+        val matchedRegionHint: OcrRegionHint? = null
     )
 
     private data class Classification(
@@ -51,6 +58,121 @@ class OcrSkipDecisionEngine {
         screenHeight: Int
     ): List<SkipCandidate> {
         return resolveCandidates(textBlocks, screenWidth, screenHeight).map { it.candidate }
+    }
+
+    fun findSkipCandidates(
+        textBlocks: List<OcrTextBlock>,
+        screenWidth: Int,
+        screenHeight: Int,
+        customOcrRules: List<CustomOcrRule>,
+        packageName: String
+    ): List<SkipCandidate> {
+        val builtin = resolveCandidates(textBlocks, screenWidth, screenHeight).map { it.candidate }
+        val applicable = applicableCustomRules(customOcrRules, packageName)
+        if (applicable.isEmpty()) return builtin
+
+        val normalizedBlocks = toNormalizedBlocks(textBlocks)
+        if (normalizedBlocks.isEmpty()) return builtin
+
+        val custom = resolveCustomCandidates(
+            normalizedBlocks = normalizedBlocks,
+            screenWidth = screenWidth,
+            screenHeight = screenHeight,
+            customRules = applicable
+        ).map { it.candidate }
+        if (custom.isEmpty()) return builtin
+
+        val seenIds = builtin.mapTo(HashSet()) { it.id }
+        val merged = ArrayList<SkipCandidate>(builtin.size + custom.size)
+        merged.addAll(builtin)
+        for (c in custom) {
+            if (seenIds.add(c.id)) {
+                merged.add(c)
+            }
+        }
+        return merged
+    }
+
+    fun findAllSkipCandidateIds(context: OcrScreenContext): Set<Int> {
+        if (context.screenWidth < MIN_SCREEN_WIDTH ||
+            context.screenHeight < MIN_SCREEN_HEIGHT ||
+            context.textBlocks.isEmpty()
+        ) {
+            return emptySet()
+        }
+        val normalizedBlocks = toNormalizedBlocks(context.textBlocks)
+        if (normalizedBlocks.isEmpty()) return emptySet()
+
+        if (context.isMiniProgramHost) {
+            val eligible = normalizedBlocks.filter { item ->
+                item.block.bounds.isValid &&
+                    !isInMiniProgramCapsuleZone(item.block.bounds, context.screenWidth, context.screenHeight) &&
+                    !containsMiniProgramCapsuleWord(item.compact, item.normalized)
+            }
+            return resolveMiniProgramCandidates(
+                eligibleBlocks = eligible,
+                allNormalizedBlocks = normalizedBlocks,
+                screenWidth = context.screenWidth,
+                screenHeight = context.screenHeight
+            ).flatMapTo(LinkedHashSet()) { it.constituentBlockIds }
+        }
+
+        val ids = LinkedHashSet<Int>()
+        for (resolved in resolveCandidates(context.textBlocks, context.screenWidth, context.screenHeight)) {
+            ids.addAll(resolved.constituentBlockIds)
+        }
+        val applicable = applicableCustomRules(context.customOcrRules, context.packageName)
+        if (applicable.isNotEmpty()) {
+            for (resolved in resolveCustomCandidates(
+                normalizedBlocks = normalizedBlocks,
+                screenWidth = context.screenWidth,
+                screenHeight = context.screenHeight,
+                customRules = applicable
+            )) {
+                ids.addAll(resolved.constituentBlockIds)
+            }
+        }
+        return ids
+    }
+
+    fun diagnose(context: OcrScreenContext): OcrDiagnosis {
+        val decision = evaluate(context)
+        val candidateBlockIds = findAllSkipCandidateIds(context)
+        val normalizedBlocks = toNormalizedBlocks(context.textBlocks)
+        val applicableRules = if (context.isMiniProgramHost) {
+            emptyList()
+        } else {
+            applicableCustomRules(context.customOcrRules, context.packageName)
+        }
+        val customEvidenceLower = collectCustomAdEvidenceKeywords(applicableRules)
+        val matchedAdEvidenceIds = if (normalizedBlocks.isEmpty() ||
+            context.screenWidth < MIN_SCREEN_WIDTH ||
+            context.screenHeight < MIN_SCREEN_HEIGHT
+        ) {
+            emptySet()
+        } else {
+            collectMatchedAdEvidenceBlockIds(
+                normalizedBlocks = normalizedBlocks,
+                excludedBlockIds = emptySet(),
+                screenWidth = context.screenWidth,
+                screenHeight = context.screenHeight,
+                customEvidenceKeywordsLower = customEvidenceLower
+            )
+        }
+        val hasAdEvidence = matchedAdEvidenceIds.isNotEmpty() ||
+            context.hasAccessibilityAdEvidence ||
+            context.isAdActivity ||
+            isDedicatedSplashActivity(context.activityName)
+
+        val (plainReason, suggestion) = mapDiagnosisMessages(decision)
+        return OcrDiagnosis(
+            decision = decision,
+            plainReason = plainReason,
+            suggestion = suggestion,
+            hasAdEvidence = hasAdEvidence,
+            candidateBlockIds = candidateBlockIds,
+            matchedAdEvidenceBlockIds = matchedAdEvidenceIds
+        )
     }
 
     /**
@@ -163,9 +285,12 @@ class OcrSkipDecisionEngine {
             return OcrMatchDecision.NoAction("empty_ocr_text")
         }
 
-        // 2. Hard veto on protected / sensitive UI (accessibility or OCR)
+        // 2. Hard veto on protected / sensitive UI (accessibility, package, or OCR)
         if (context.hasProtectedAccessibilityNode) {
             return OcrMatchDecision.NoAction("protected_accessibility_node")
+        }
+        if (!context.isMiniProgramHost && ExternalRuleParserAndValidator.isProtectedPackage(context.packageName)) {
+            return OcrMatchDecision.NoAction("protected_package")
         }
         if (hasProtectedUiText(normalizedBlocks)) {
             return OcrMatchDecision.NoAction("protected_ui_detected")
@@ -176,13 +301,28 @@ class OcrSkipDecisionEngine {
             return evaluateMiniProgram(context, normalizedBlocks)
         }
 
-        // 3. Extract candidates and hard-veto ambiguous multi-candidate screens
+        val applicableCustomRules = applicableCustomRules(context.customOcrRules, context.packageName)
+        val customEvidenceKeywordsLower = collectCustomAdEvidenceKeywords(applicableCustomRules)
+        val hasCustomSkipRules = applicableCustomRules.any { it.skipKeywords.isNotEmpty() }
+
+        // 3. Extract built-in candidates and hard-veto ambiguous multi-candidate screens
         val resolvedCandidates = resolveCandidates(
             textBlocks = context.textBlocks,
             screenWidth = context.screenWidth,
             screenHeight = context.screenHeight
         )
         if (resolvedCandidates.isEmpty()) {
+            if (hasCustomSkipRules) {
+                val customDecision = evaluateCustomSkip(
+                    context = context,
+                    normalizedBlocks = normalizedBlocks,
+                    applicableCustomRules = applicableCustomRules,
+                    customEvidenceKeywordsLower = customEvidenceKeywordsLower
+                )
+                if (customDecision != null) {
+                    return customDecision
+                }
+            }
             return if (hasNormalAppNavigationUi(normalizedBlocks, context.screenWidth, context.screenHeight)) {
                 OcrMatchDecision.NoAction("normal_app_ui_detected")
             } else {
@@ -193,7 +333,41 @@ class OcrSkipDecisionEngine {
             return OcrMatchDecision.NoAction("ambiguous_multiple_candidates")
         }
 
-        val resolved = resolvedCandidates.first()
+        val builtinDecision = evaluateBuiltinCandidate(
+            context = context,
+            normalizedBlocks = normalizedBlocks,
+            resolved = resolvedCandidates.first(),
+            customEvidenceKeywordsLower = customEvidenceKeywordsLower
+        )
+        if (builtinDecision is OcrMatchDecision.TapTarget) {
+            return builtinDecision
+        }
+        val builtinReason = (builtinDecision as OcrMatchDecision.NoAction).reason
+        val isHardSafetyVeto = builtinReason == "dangerous_adjacent_commercial_text" ||
+            builtinReason == "top_center_normal_app_ui_detected" ||
+            builtinReason == "bare_digit_normal_app_ui_detected" ||
+            builtinReason == "normal_app_ui_detected" ||
+            builtinReason == "onboarding_or_consent_ui_detected"
+        if (!isHardSafetyVeto && hasCustomSkipRules) {
+            val customDecision = evaluateCustomSkip(
+                context = context,
+                normalizedBlocks = normalizedBlocks,
+                applicableCustomRules = applicableCustomRules,
+                customEvidenceKeywordsLower = customEvidenceKeywordsLower
+            )
+            if (customDecision is OcrMatchDecision.TapTarget) {
+                return customDecision
+            }
+        }
+        return builtinDecision
+    }
+
+    private fun evaluateBuiltinCandidate(
+        context: OcrScreenContext,
+        normalizedBlocks: List<NormalizedBlock>,
+        resolved: ResolvedCandidate,
+        customEvidenceKeywordsLower: Set<String>
+    ): OcrMatchDecision {
         val candidate = resolved.candidate
         val shape = resolveShape(context, resolved)
 
@@ -219,12 +393,24 @@ class OcrSkipDecisionEngine {
             return OcrMatchDecision.NoAction("top_center_normal_app_ui_detected")
         }
 
-        val ocrDisclosureSignals = inspectOcrAdDisclosure(
+        val rawOcrDisclosureSignals = inspectOcrAdDisclosure(
             normalizedBlocks = normalizedBlocks,
             excludedBlockIds = resolved.constituentBlockIds,
             screenWidth = context.screenWidth,
             screenHeight = context.screenHeight
         )
+        val hasCustomAdEvidence = findCustomAdEvidenceBlockIds(
+            normalizedBlocks = normalizedBlocks,
+            excludedBlockIds = resolved.constituentBlockIds,
+            screenWidth = context.screenWidth,
+            screenHeight = context.screenHeight,
+            customEvidenceKeywordsLower = customEvidenceKeywordsLower
+        ).isNotEmpty()
+        val ocrDisclosureSignals = if (hasCustomAdEvidence) {
+            rawOcrDisclosureSignals.copy(hasExplicitBadgeOrHeader = true)
+        } else {
+            rawOcrDisclosureSignals
+        }
         val ocrAdDisclosure = ocrDisclosureSignals.hasAnyDisclosure
         val hasAdEvidence = ocrAdDisclosure ||
             context.hasAccessibilityAdEvidence ||
@@ -464,6 +650,10 @@ class OcrSkipDecisionEngine {
                     }
                 }
             }
+
+            CandidateKind.CUSTOM_SKIP -> {
+                return OcrMatchDecision.NoAction("no_skip_candidate")
+            }
         }
 
         // 7. Compute safe tap point (prefer validated button container center)
@@ -484,6 +674,7 @@ class OcrSkipDecisionEngine {
             CandidateKind.SKIP_WITH_COUNTDOWN -> "OCR:倒计时跳过"
             CandidateKind.PLAIN_SKIP -> "OCR:跳过"
             CandidateKind.BARE_COUNTDOWN -> "OCR:倒计时"
+            CandidateKind.CUSTOM_SKIP -> "OCR:自定义跳过"
         }
 
         val evidenceTags = buildSet {
@@ -498,6 +689,7 @@ class OcrSkipDecisionEngine {
             if (usedDarkOrBlendedSkipFallback) add("dark_or_blended_skip_countdown")
             if (usedBlendedPlainSkipFallback) add("blended_plain_skip")
             if (ocrAdDisclosure) add("ocr_ad_disclosure")
+            if (hasCustomAdEvidence) add("custom_ad_evidence")
             if (context.hasAccessibilityAdEvidence) add("a11y_ad_evidence")
             if (context.isAdActivity) add("ad_activity")
             add(if (validatedContainer != null) "tap_container_center" else "tap_text_center")
@@ -510,6 +702,500 @@ class OcrSkipDecisionEngine {
             ruleLabel = ruleLabel,
             evidenceTags = evidenceTags
         )
+    }
+
+    private fun evaluateCustomSkip(
+        context: OcrScreenContext,
+        normalizedBlocks: List<NormalizedBlock>,
+        applicableCustomRules: List<CustomOcrRule>,
+        customEvidenceKeywordsLower: Set<String>
+    ): OcrMatchDecision? {
+        val customResolved = resolveCustomCandidates(
+            normalizedBlocks = normalizedBlocks,
+            screenWidth = context.screenWidth,
+            screenHeight = context.screenHeight,
+            customRules = applicableCustomRules
+        )
+        if (customResolved.isEmpty()) return null
+
+        if (hasOnboardingOrConsentUi(normalizedBlocks)) {
+            return OcrMatchDecision.NoAction("onboarding_or_consent_ui_detected")
+        }
+        if (hasNormalAppNavigationUi(normalizedBlocks, context.screenWidth, context.screenHeight)) {
+            return OcrMatchDecision.NoAction("normal_app_ui_detected")
+        }
+        if (hasAmbiguousMultipleCandidates(customResolved)) {
+            return OcrMatchDecision.NoAction("ambiguous_multiple_candidates")
+        }
+
+        val resolved = customResolved.first()
+        val candidate = resolved.candidate
+        val shape = resolveShape(context, resolved)
+
+        if (isDangerouslyCloseToCommercialText(
+                resolved = resolved,
+                shape = shape,
+                normalizedBlocks = normalizedBlocks,
+                screenWidth = context.screenWidth,
+                screenHeight = context.screenHeight
+            )
+        ) {
+            return OcrMatchDecision.NoAction("dangerous_adjacent_commercial_text")
+        }
+
+        val ocrDisclosureSignals = inspectOcrAdDisclosure(
+            normalizedBlocks = normalizedBlocks,
+            excludedBlockIds = resolved.constituentBlockIds,
+            screenWidth = context.screenWidth,
+            screenHeight = context.screenHeight
+        )
+        val hasCustomAdEvidence = findCustomAdEvidenceBlockIds(
+            normalizedBlocks = normalizedBlocks,
+            excludedBlockIds = resolved.constituentBlockIds,
+            screenWidth = context.screenWidth,
+            screenHeight = context.screenHeight,
+            customEvidenceKeywordsLower = customEvidenceKeywordsLower
+        ).isNotEmpty()
+        val hasBottomPromoCta = hasBottomSplashPromoCta(
+            normalizedBlocks = normalizedBlocks,
+            excludedBlockIds = resolved.constituentBlockIds,
+            screenHeight = context.screenHeight
+        )
+        val isDedicatedSplash = isDedicatedSplashActivity(context.activityName)
+        val hasAnyAdEvidence = ocrDisclosureSignals.hasAnyDisclosure ||
+            hasCustomAdEvidence ||
+            context.hasAccessibilityAdEvidence ||
+            context.isAdActivity ||
+            isDedicatedSplash ||
+            hasBottomPromoCta
+
+        if (!hasAnyAdEvidence) {
+            return OcrMatchDecision.NoAction("missing_ad_evidence")
+        }
+
+        val validatedContainer = shape?.takeIf { it.isStrongButtonShape }?.containerBounds?.takeIf { container ->
+            container.isValid &&
+                isInsideScreen(container, context.screenWidth, context.screenHeight) &&
+                container.width <= context.screenWidth * CUSTOM_MAX_BUTTON_WIDTH_RATIO &&
+                container.height <= context.screenHeight * CUSTOM_MAX_BUTTON_HEIGHT_RATIO &&
+                container.containsPoint(candidate.bounds.centerX, candidate.bounds.centerY)
+        }
+        val tapX = validatedContainer?.centerX ?: candidate.bounds.centerX
+        val tapY = validatedContainer?.centerY ?: candidate.bounds.centerY
+
+        val evidenceTags = buildSet {
+            add("kind:custom_skip")
+            add("custom_skip_rule")
+            resolved.matchedRegionHint?.let { add("region:${it.wireValue}") }
+            if (candidate.hasCountdown) add("countdown")
+            if (shape != null && shape.isStrongButtonShape) add("shape:${shape.shapeKind.name.lowercase()}")
+            if (ocrDisclosureSignals.hasAnyDisclosure) add("ocr_ad_disclosure")
+            if (hasCustomAdEvidence) add("custom_ad_evidence")
+            if (context.hasAccessibilityAdEvidence) add("a11y_ad_evidence")
+            if (context.isAdActivity) add("ad_activity")
+            if (isDedicatedSplash) add("dedicated_splash")
+            if (hasBottomPromoCta) add("splash_promo_cta")
+            add(if (validatedContainer != null) "tap_container_center" else "tap_text_center")
+        }
+
+        return OcrMatchDecision.TapTarget(
+            tapX = tapX,
+            tapY = tapY,
+            matchedBlockId = candidate.id,
+            ruleLabel = "OCR:自定义跳过",
+            evidenceTags = evidenceTags
+        )
+    }
+
+    private fun applicableCustomRules(
+        customOcrRules: List<CustomOcrRule>,
+        packageName: String
+    ): List<CustomOcrRule> {
+        if (customOcrRules.isEmpty()) return emptyList()
+        val normalizedPkg = packageName.trim()
+        if (normalizedPkg.isNotEmpty() && ExternalRuleParserAndValidator.isProtectedPackage(normalizedPkg)) {
+            return emptyList()
+        }
+        return customOcrRules.mapNotNull { rule ->
+            if (!rule.enabled) return@mapNotNull null
+            val scopeMatches = rule.isGlobal || rule.packageName?.trim() == normalizedPkg
+            if (!scopeMatches) return@mapNotNull null
+            OcrCustomRuleValidator.sanitizeRule(rule, EXCLUDED_PHRASES)
+        }
+    }
+
+    private fun collectCustomAdEvidenceKeywords(rules: List<CustomOcrRule>): Set<String> {
+        if (rules.isEmpty()) return emptySet()
+        val result = LinkedHashSet<String>()
+        for (rule in rules) {
+            for (kw in rule.adEvidenceKeywords) {
+                val compactLower = kw.replace(" ", "").lowercase(Locale.ROOT)
+                if (compactLower.isNotEmpty()) {
+                    result.add(compactLower)
+                }
+            }
+        }
+        return result
+    }
+
+    private fun resolveCustomCandidates(
+        normalizedBlocks: List<NormalizedBlock>,
+        screenWidth: Int,
+        screenHeight: Int,
+        customRules: List<CustomOcrRule>
+    ): List<ResolvedCandidate> {
+        if (screenWidth < MIN_SCREEN_WIDTH || screenHeight < MIN_SCREEN_HEIGHT || normalizedBlocks.isEmpty()) {
+            return emptyList()
+        }
+        val skipEntries = ArrayList<Pair<String, OcrRegionHint>>()
+        for (rule in customRules) {
+            for (kw in rule.skipKeywords) {
+                val compactLower = kw.replace(" ", "").lowercase(Locale.ROOT)
+                if (compactLower.isNotEmpty()) {
+                    skipEntries.add(compactLower to rule.regionHint)
+                }
+            }
+        }
+        if (skipEntries.isEmpty()) return emptyList()
+
+        val sorted = normalizedBlocks.sortedWith(
+            compareBy<NormalizedBlock> { it.block.bounds.top }
+                .thenBy { it.block.bounds.left }
+                .thenBy { it.block.id }
+        )
+
+        val results = ArrayList<ResolvedCandidate>()
+        val seenPrimaryIds = HashSet<Int>()
+
+        for (item in sorted) {
+            if (item.block.id in seenPrimaryIds) continue
+            val bounds = item.block.bounds
+            if (!isValidCustomCandidateBounds(bounds, screenWidth, screenHeight)) continue
+            if (containsExcludedPhrase(item.normalized) || containsExcludedPhrase(item.compact)) continue
+            if (containsCommercialDangerPhrase(item.compact, item.normalized)) continue
+
+            val stripped = stripCustomSkipDecorations(item.normalized)
+            val coreLower = stripped.coreCompactLower
+            if (coreLower.isEmpty()) continue
+
+            val matchedRegion = skipEntries.firstOrNull { (kwLower, hint) ->
+                kwLower == coreLower && isInCustomRegion(bounds, screenWidth, screenHeight, hint)
+            }?.second ?: continue
+
+            var finalBounds = bounds
+            var hasCountdown = stripped.hadCountdown
+            val constituentIds = LinkedHashSet<Int>().apply { add(item.block.id) }
+
+            // Optional adjacent same-row countdown token (e.g. "直接进入" + "3s" or "3s" + "直接进入")
+            if (!hasCountdown) {
+                var bestCountdown: NormalizedBlock? = null
+                var bestGap = Int.MAX_VALUE
+                for (other in sorted) {
+                    if (other.block.id == item.block.id) continue
+                    if (!isMergeableCountdownToken(other.compact)) continue
+                    if (!isCompactTokenBounds(other.block.bounds, screenWidth, screenHeight)) continue
+                    val leftRect: OcrRect
+                    val rightRect: OcrRect
+                    if (other.block.bounds.left >= bounds.left) {
+                        leftRect = bounds
+                        rightRect = other.block.bounds
+                    } else {
+                        leftRect = other.block.bounds
+                        rightRect = bounds
+                    }
+                    if (!isAdjacentSameRow(leftRect, rightRect, screenWidth, screenHeight)) continue
+                    val gap = rightRect.left - leftRect.right
+                    val union = bounds.union(other.block.bounds)
+                    if (gap < bestGap &&
+                        isValidCustomCandidateBounds(union, screenWidth, screenHeight) &&
+                        isInCustomRegion(union, screenWidth, screenHeight, matchedRegion)
+                    ) {
+                        bestGap = gap
+                        bestCountdown = other
+                    }
+                }
+                if (bestCountdown != null) {
+                    finalBounds = bounds.union(bestCountdown.block.bounds)
+                    constituentIds.add(bestCountdown.block.id)
+                    hasCountdown = true
+                }
+            }
+
+            if (formsExcludedPhraseWithNeighbor(finalBounds, item.compact, sorted, constituentIds, screenWidth)) {
+                continue
+            }
+
+            seenPrimaryIds.add(item.block.id)
+            results.add(
+                ResolvedCandidate(
+                    candidate = SkipCandidate(
+                        id = item.block.id,
+                        normalizedText = item.normalized,
+                        bounds = finalBounds,
+                        kind = CandidateKind.CUSTOM_SKIP,
+                        hasCountdown = hasCountdown
+                    ),
+                    constituentBlockIds = constituentIds,
+                    matchedRegionHint = matchedRegion
+                )
+            )
+        }
+
+        return if (results.size > 1) {
+            subsumeOverlappingCandidates(results, screenWidth, screenHeight)
+        } else {
+            results
+        }
+    }
+
+    private data class StrippedCustomCore(
+        val coreCompactLower: String,
+        val hadCountdown: Boolean
+    )
+
+    private fun stripCustomSkipDecorations(normalized: String): StrippedCustomCore {
+        var text = stripOutlineArcPunctuation(normalized)
+        var hadCountdown = false
+
+        val leadMatch = CUSTOM_LEADING_COUNTDOWN_REGEX.find(text)
+        if (leadMatch != null && leadMatch.value.length < text.length) {
+            text = text.substring(leadMatch.value.length)
+            hadCountdown = true
+        }
+        val trailMatch = CUSTOM_TRAILING_COUNTDOWN_REGEX.find(text)
+        if (trailMatch != null && trailMatch.value.length < text.length) {
+            text = text.substring(0, text.length - trailMatch.value.length)
+            hadCountdown = true
+        }
+
+        text = stripOutlineArcPunctuation(text)
+        val compactLower = text.replace(" ", "").lowercase(Locale.ROOT)
+        return StrippedCustomCore(compactLower, hadCountdown)
+    }
+
+    private fun isValidCustomCandidateBounds(bounds: OcrRect, screenWidth: Int, screenHeight: Int): Boolean {
+        return bounds.isValid &&
+            isInsideScreen(bounds, screenWidth, screenHeight) &&
+            bounds.width >= MIN_CANDIDATE_WIDTH &&
+            bounds.height >= MIN_TOKEN_HEIGHT &&
+            bounds.width <= screenWidth * CUSTOM_MAX_BUTTON_WIDTH_RATIO &&
+            bounds.height <= screenHeight * CUSTOM_MAX_BUTTON_HEIGHT_RATIO
+    }
+
+    private fun isInCustomRegion(
+        bounds: OcrRect,
+        screenWidth: Int,
+        screenHeight: Int,
+        regionHint: OcrRegionHint
+    ): Boolean {
+        if (!bounds.isValid || !isInsideScreen(bounds, screenWidth, screenHeight)) return false
+        return when (regionHint) {
+            OcrRegionHint.ANY_TOP ->
+                bounds.top >= screenHeight * TOP_ZONE_MIN_TOP_RATIO &&
+                    bounds.bottom <= screenHeight * CUSTOM_TOP_ZONE_MAX_BOTTOM_RATIO
+
+            OcrRegionHint.TOP_RIGHT ->
+                bounds.top >= screenHeight * TOP_ZONE_MIN_TOP_RATIO &&
+                    bounds.bottom <= screenHeight * CUSTOM_TOP_ZONE_MAX_BOTTOM_RATIO &&
+                    bounds.left >= screenWidth * TOP_RIGHT_MIN_LEFT_RATIO
+
+            OcrRegionHint.TOP_CENTER ->
+                bounds.top >= screenHeight * TOP_ZONE_MIN_TOP_RATIO &&
+                    bounds.bottom <= screenHeight * CUSTOM_TOP_CENTER_MAX_BOTTOM_RATIO &&
+                    bounds.left >= screenWidth * CUSTOM_TOP_CENTER_MIN_LEFT_RATIO &&
+                    bounds.right <= screenWidth * CUSTOM_TOP_CENTER_MAX_RIGHT_RATIO
+
+            OcrRegionHint.TOP_LEFT ->
+                bounds.top >= screenHeight * TOP_ZONE_MIN_TOP_RATIO &&
+                    bounds.bottom <= screenHeight * CUSTOM_TOP_ZONE_MAX_BOTTOM_RATIO &&
+                    bounds.right <= screenWidth * CUSTOM_TOP_LEFT_MAX_RIGHT_RATIO
+
+            OcrRegionHint.BOTTOM_RIGHT ->
+                bounds.top >= screenHeight * CUSTOM_BOTTOM_RIGHT_MIN_TOP_RATIO &&
+                    bounds.bottom <= screenHeight * BOTTOM_RIGHT_MAX_BOTTOM_RATIO &&
+                    bounds.left >= screenWidth * CUSTOM_BOTTOM_RIGHT_MIN_LEFT_RATIO
+        }
+    }
+
+    private fun findCustomAdEvidenceBlockIds(
+        normalizedBlocks: List<NormalizedBlock>,
+        excludedBlockIds: Set<Int>,
+        screenWidth: Int,
+        screenHeight: Int,
+        customEvidenceKeywordsLower: Set<String>
+    ): Set<Int> {
+        if (customEvidenceKeywordsLower.isEmpty()) return emptySet()
+        val matched = LinkedHashSet<Int>()
+        for (item in normalizedBlocks) {
+            if (item.block.id in excludedBlockIds) continue
+            if (!item.block.bounds.isValid || !isInsideScreen(item.block.bounds, screenWidth, screenHeight)) continue
+            if (isAntiAdPhrase(item.compact)) continue
+            val compactLower = item.compact.lowercase(Locale.ROOT)
+            if (customEvidenceKeywordsLower.any { compactLower.contains(it) }) {
+                matched.add(item.block.id)
+            }
+        }
+        return matched
+    }
+
+    private fun collectMatchedAdEvidenceBlockIds(
+        normalizedBlocks: List<NormalizedBlock>,
+        excludedBlockIds: Set<Int>,
+        screenWidth: Int,
+        screenHeight: Int,
+        customEvidenceKeywordsLower: Set<String>
+    ): Set<Int> {
+        val matched = LinkedHashSet<Int>()
+        matched.addAll(
+            findCustomAdEvidenceBlockIds(
+                normalizedBlocks = normalizedBlocks,
+                excludedBlockIds = excludedBlockIds,
+                screenWidth = screenWidth,
+                screenHeight = screenHeight,
+                customEvidenceKeywordsLower = customEvidenceKeywordsLower
+            )
+        )
+        val minPromoTop = screenHeight * SPLASH_PROMO_CTA_MIN_TOP_RATIO
+        for (item in normalizedBlocks) {
+            if (item.block.id in excludedBlockIds) continue
+            if (!item.block.bounds.isValid || !isInsideScreen(item.block.bounds, screenWidth, screenHeight)) continue
+            if (isAntiAdPhrase(item.compact)) continue
+
+            val isJumpDest = JUMP_DESTINATION_DISCLOSURE_MARKERS.any { marker ->
+                item.compact.contains(marker, ignoreCase = true) ||
+                    item.normalized.contains(marker, ignoreCase = true)
+            } ||
+                (item.compact.contains("官方旗舰店") &&
+                    (item.compact.contains("跳转") ||
+                        item.compact.contains("前往") ||
+                        item.compact.contains("点击"))) ||
+                (item.compact.contains("跳转至") &&
+                    (item.compact.contains("旗舰店") ||
+                        item.compact.contains("专营店") ||
+                        item.compact.contains("店铺")))
+            val isExplicitEnglishAdBadge =
+                item.compact in EXPLICIT_ENGLISH_AD_BADGE_CASE_SENSITIVE ||
+                    item.normalized in EXPLICIT_ENGLISH_AD_BADGE_CASE_SENSITIVE ||
+                    item.compact.equals("sponsored", ignoreCase = true) ||
+                    item.compact.equals("advertisement", ignoreCase = true)
+            val isCompoundAdBadge = item.compact.length <= COMPOUND_AD_BADGE_MAX_LEN &&
+                (item.compact.startsWith("广告") || item.compact.endsWith("广告"))
+            val isExplicitBadge = EXPLICIT_AD_BADGE_OR_HEADER_MARKERS.any { marker ->
+                item.compact.contains(marker, ignoreCase = true) ||
+                    item.normalized.contains(marker, ignoreCase = true)
+            } ||
+                WIFI_PRELOAD_REGEX.containsMatchIn(item.compact) ||
+                SHORT_AD_BADGE_REGEX.matches(item.compact) ||
+                isCompoundAdBadge ||
+                isExplicitEnglishAdBadge ||
+                (item.compact.length <= 8 && item.compact.contains("广告"))
+            val isMotionCue = MOTION_AD_CUES.any { item.compact.contains(it) } ||
+                SWIPE_UP_OCR_REGEX.containsMatchIn(item.compact)
+            val isPromoCta = item.block.bounds.top >= minPromoTop &&
+                SPLASH_PROMO_CTA_MARKERS.any { item.compact.contains(it) }
+
+            if (isJumpDest || isExplicitBadge || isMotionCue || isPromoCta) {
+                matched.add(item.block.id)
+            }
+        }
+        return matched
+    }
+
+    private fun toNormalizedBlocks(textBlocks: List<OcrTextBlock>): List<NormalizedBlock> {
+        return textBlocks.mapNotNull { block ->
+            val normalized = normalizeText(block.text)
+            if (normalized.isEmpty() || !block.bounds.isValid) {
+                null
+            } else {
+                NormalizedBlock(
+                    block = block,
+                    normalized = normalized,
+                    compact = normalized.replace(" ", "")
+                )
+            }
+        }
+    }
+
+    private fun mapDiagnosisMessages(decision: OcrMatchDecision): Pair<String, String> {
+        return when (decision) {
+            is OcrMatchDecision.TapTarget ->
+                "已识别到可安全跳过的开屏按钮（${decision.ruleLabel}）" to
+                    "当前规则已可命中该画面，无需额外添加。"
+
+            is OcrMatchDecision.NoAction -> when (decision.reason) {
+                "invalid_screen_size" ->
+                    "图片尺寸过小，无法完成开屏识别" to
+                        "请使用完整的手机全屏开屏截图重试。"
+
+                "empty_ocr_blocks", "empty_ocr_text" ->
+                    "画面中未识别到有效文字" to
+                        "该开屏可能是纯图形按钮或图片较模糊，建议截取清晰的全屏开屏画面重试。"
+
+                "protected_accessibility_node", "protected_ui_detected" ->
+                    "检测到支付、登录、权限或敏感确认界面，已触发安全拦截" to
+                        "为防止误点风险，此类受保护界面始终禁止自动跳过。"
+
+                "protected_package" ->
+                    "该应用属于系统、支付、银行或核心通讯等受保护应用，禁止自动跳过" to
+                        "受保护应用不允许配置自定义 OCR 规则，以保障账号与资金安全。"
+
+                "normal_app_ui_detected",
+                "top_center_normal_app_ui_detected",
+                "bare_digit_normal_app_ui_detected" ->
+                    "检测到常规应用导航栏或搜索栏，判定为正常页面而非开屏广告" to
+                        "请确认截图为真正的全屏开屏广告，而非应用首页或内容页。"
+
+                "onboarding_or_consent_ui_detected" ->
+                    "检测到欢迎引导或隐私协议页面，已触发安全拦截" to
+                        "新手引导与用户协议页面禁止自动点击，避免误同意条款。"
+
+                "no_skip_candidate" ->
+                    "未识别到内置的“跳过”类按钮文字" to
+                        "可点选图中角落里的跳过按钮文字，将其添加为“自定义跳过词”。"
+
+                "ambiguous_multiple_candidates" ->
+                    "画面中同时出现多个疑似跳过候选，为防误点已放弃操作" to
+                        "建议在自定义规则中指定更精确的跳过词和位置区域，避免多处同时命中。"
+
+                "dangerous_adjacent_commercial_text" ->
+                    "跳过按钮紧邻开通会员、下载或购买等商业诱导文字，已触发防误点拦截" to
+                        "该区域存在误触付费或下载风险，系统已自动阻止点击。"
+
+                "missing_ad_evidence",
+                "bare_countdown_missing_ocr_ad_disclosure",
+                "bare_digit_missing_ad_or_progress_ring_cta",
+                "insufficient_evidence_explicit_ad_skip" ->
+                    "已找到跳过按钮，但画面缺少明确的广告特征证据，为防误点未执行跳过" to
+                        "可点选图中的广告标识或推广提示文字，将其添加为“广告特征词”。"
+
+                "missing_button_shape",
+                "bare_digit_requires_strong_circle",
+                "bare_digit_circle_size_invalid" ->
+                    "已找到跳过文字，但按钮轮廓对比度较弱且缺少足够辅助证据" to
+                        "可将该按钮文字添加为自定义跳过词，或补充图中的广告特征词提高识别率。"
+
+                "plain_skip_not_in_top_corner",
+                "bare_countdown_not_in_top_right",
+                "bare_digit_not_in_strict_top_right" ->
+                    "跳过按钮不在默认顶部角落区域，内置规则未放行" to
+                        "可点选该按钮文字添加自定义跳过词，并选择对应的位置区域（如右下角）。"
+
+                "miniprogram_no_eligible_blocks",
+                "miniprogram_no_skip_candidate",
+                "miniprogram_ambiguous_multiple_candidates",
+                "miniprogram_missing_ad_badge",
+                "miniprogram_missing_countdown",
+                "miniprogram_countdown_too_short",
+                "miniprogram_countdown_out_of_range",
+                "miniprogram_tap_out_of_top_left_zone" ->
+                    "小程序开屏需同时满足左上角跳过按钮、独立“广告”标识及 2 秒以上倒计时" to
+                        "当前画面未同时满足上述安全条件，暂不执行跳过。"
+
+                else ->
+                    "未满足安全跳过条件（${decision.reason}）" to
+                        "可尝试点选图中的跳过按钮或广告标识文字补充自定义规则。"
+            }
+        }
     }
 
     private fun evaluateMiniProgram(
@@ -1090,6 +1776,7 @@ class OcrSkipDecisionEngine {
     ): List<ResolvedCandidate> {
         val ranked = candidates.sortedWith(
             compareByDescending<ResolvedCandidate> { candidateStrength(it.candidate.kind) }
+                .thenByDescending { it.candidate.hasCountdown }
                 .thenByDescending {
                     it.candidate.normalizedText == stripOutlineArcPunctuation(it.candidate.normalizedText)
                 }
@@ -1101,6 +1788,11 @@ class OcrSkipDecisionEngine {
         for (current in ranked) {
             val currentStrength = candidateStrength(current.candidate.kind)
             val currentCleanText = stripOutlineArcPunctuation(current.candidate.normalizedText)
+            val currentCustomCore = if (current.candidate.kind == CandidateKind.CUSTOM_SKIP) {
+                stripCustomSkipDecorations(current.candidate.normalizedText).coreCompactLower
+            } else {
+                ""
+            }
 
             val subsumingIndex = kept.indexOfFirst { stronger ->
                 val strongerStrength = candidateStrength(stronger.candidate.kind)
@@ -1113,9 +1805,23 @@ class OcrSkipDecisionEngine {
                         screenHeight = screenHeight
                     )
                 } else if (strongerStrength == currentStrength) {
-                    stronger.candidate.bounds.intersects(current.candidate.bounds) &&
-                        stripOutlineArcPunctuation(stronger.candidate.normalizedText)
-                            .equals(currentCleanText, ignoreCase = true)
+                    if (stronger.candidate.kind == CandidateKind.CUSTOM_SKIP &&
+                        current.candidate.kind == CandidateKind.CUSTOM_SKIP
+                    ) {
+                        val strongerCore = stripCustomSkipDecorations(stronger.candidate.normalizedText).coreCompactLower
+                        strongerCore == currentCustomCore &&
+                            boundsOverlapOrTouch(
+                                a = stronger.candidate.bounds,
+                                b = current.candidate.bounds,
+                                tolerancePx = SUBSUME_OVERLAP_TOLERANCE_PX,
+                                screenWidth = screenWidth,
+                                screenHeight = screenHeight
+                            )
+                    } else {
+                        stronger.candidate.bounds.intersects(current.candidate.bounds) &&
+                            stripOutlineArcPunctuation(stronger.candidate.normalizedText)
+                                .equals(currentCleanText, ignoreCase = true)
+                    }
                 } else {
                     false
                 }
@@ -1137,6 +1843,7 @@ class OcrSkipDecisionEngine {
         CandidateKind.EXPLICIT_AD_SKIP -> 4
         CandidateKind.SKIP_WITH_COUNTDOWN -> 3
         CandidateKind.PLAIN_SKIP -> 2
+        CandidateKind.CUSTOM_SKIP -> 2
         CandidateKind.BARE_COUNTDOWN -> 1
     }
 
@@ -1824,6 +2531,15 @@ class OcrSkipDecisionEngine {
 
         private const val MAX_BUTTON_WIDTH_RATIO = 0.38f
         private const val MAX_BUTTON_HEIGHT_RATIO = 0.10f
+        private const val CUSTOM_MAX_BUTTON_WIDTH_RATIO = 0.42f
+        private const val CUSTOM_MAX_BUTTON_HEIGHT_RATIO = 0.11f
+        private const val CUSTOM_TOP_ZONE_MAX_BOTTOM_RATIO = 0.28f
+        private const val CUSTOM_TOP_LEFT_MAX_RIGHT_RATIO = 0.50f
+        private const val CUSTOM_TOP_CENTER_MAX_BOTTOM_RATIO = 0.25f
+        private const val CUSTOM_TOP_CENTER_MIN_LEFT_RATIO = 0.25f
+        private const val CUSTOM_TOP_CENTER_MAX_RIGHT_RATIO = 0.75f
+        private const val CUSTOM_BOTTOM_RIGHT_MIN_TOP_RATIO = 0.70f
+        private const val CUSTOM_BOTTOM_RIGHT_MIN_LEFT_RATIO = 0.50f
         private const val TOP_ZONE_MIN_TOP_RATIO = 0.012f
         private const val TOP_ZONE_MAX_BOTTOM_RATIO = 0.25f
         private const val TOP_RIGHT_MIN_LEFT_RATIO = 0.50f
@@ -1877,6 +2593,14 @@ class OcrSkipDecisionEngine {
         private const val MINI_PROGRAM_MAX_COUNTDOWN_SECONDS = 9
 
         private val CJK_INTER_CHAR_SPACE_REGEX = Regex("""(?<=[\u4E00-\u9FFF]) (?=[\u4E00-\u9FFF])""")
+        private val CUSTOM_LEADING_COUNTDOWN_REGEX = Regex(
+            pattern = """^[（(]?(?:1[0-2]|0?[0-9])\s*[sS秒]?[）)]?\s*[|·/:\-—]?\s*""",
+            option = RegexOption.IGNORE_CASE
+        )
+        private val CUSTOM_TRAILING_COUNTDOWN_REGEX = Regex(
+            pattern = """\s*[|·/:\-—]?\s*[（(]?(?:1[0-2]|0?[0-9])\s*[sS秒]?[）)]?$""",
+            option = RegexOption.IGNORE_CASE
+        )
         private val DIGIT_REGEX = Regex("""[0-9]""")
         private val FULL_NUMBER_REGEX = Regex("""\d+""")
         private val COUNTDOWN_VALID_SECONDS_REGEX = Regex("""(?<!\d)(?:1[0-2]|0?[1-9])(?!\d)""")

@@ -62,6 +62,7 @@ import com.qingping.app.service.AccessibilitySelfHealer
 import com.qingping.app.service.KeepAliveInspector
 import com.qingping.app.ui.MainViewModel
 import com.qingping.app.ui.components.RuleImportPreviewDialog
+import com.qingping.app.ui.components.ScreenshotTeachSheet
 import com.qingping.app.ui.screens.GuardScreen
 import com.qingping.app.ui.screens.SettingsScreen
 import com.qingping.app.ui.screens.StatsScreen
@@ -99,6 +100,7 @@ private fun QingPingRoot(viewModel: MainViewModel = viewModel()) {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var activeTab by rememberSaveable { mutableStateOf(BottomTab.GUARD) }
+    var showScreenshotTeachSheet by remember { mutableStateOf(false) }
 
     fun showFeedback(message: String) {
         scope.launch {
@@ -163,6 +165,14 @@ private fun QingPingRoot(viewModel: MainViewModel = viewModel()) {
         }
     }
 
+    val exportRulePackLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportRulePackToUri(uri)
+        }
+    }
+
     val exportLogLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
@@ -177,6 +187,19 @@ private fun QingPingRoot(viewModel: MainViewModel = viewModel()) {
         } catch (_: ActivityNotFoundException) {
             showFeedback("当前系统未找到可用的文件选择器")
         }
+    }
+
+    fun launchExportRulePack() {
+        try {
+            exportRulePackLauncher.launch("qingping-rules-v2.json")
+        } catch (_: ActivityNotFoundException) {
+            showFeedback("当前系统未找到可用的文件保存器")
+        }
+    }
+
+    fun openScreenshotTeachSheet() {
+        viewModel.loadInstalledApps(forceRefresh = false)
+        showScreenshotTeachSheet = true
     }
 
     fun launchExportDiagnostics() {
@@ -251,6 +274,7 @@ private fun QingPingRoot(viewModel: MainViewModel = viewModel()) {
                         showFeedback(viewModel.setOcrFallbackEnabled(enabled, consentAccepted))
                     },
                     onSetMiniProgramOcr = { showFeedback(viewModel.setMiniProgramOcrEnabled(it)) },
+                    onOpenScreenshotTeach = { openScreenshotTeachSheet() },
                     onToggleMistap = { showFeedback(viewModel.setMistapGuardEnabled(it)) },
                     onSelectMistapWindow = { showFeedback(viewModel.setMistapWindowSeconds(it)) },
                     onToggleToast = { showFeedback(viewModel.setToastFeedbackEnabled(it)) },
@@ -333,7 +357,19 @@ private fun QingPingRoot(viewModel: MainViewModel = viewModel()) {
                     onToggleRule = { ruleKey, enabled ->
                         showFeedback(viewModel.setRuleEnabled(ruleKey, enabled))
                     },
+                    excludedSkipPhrases = viewModel.builtinExcludedPhrases,
                     onRequestImportRules = { launchImportRules() },
+                    onRequestExportRulePack = { launchExportRulePack() },
+                    onOpenScreenshotTeach = { openScreenshotTeachSheet() },
+                    onAddCustomOcrWord = { pkg, appName, word, isSkipWord, regionHint ->
+                        viewModel.addCustomOcrWord(pkg, appName, word, isSkipWord, regionHint)
+                    },
+                    onRemoveCustomOcrWord = { pkg, word, isSkipWord ->
+                        viewModel.removeCustomOcrWord(pkg, word, isSkipWord)
+                    },
+                    onDeleteLocalCustomOcrRule = { pkg ->
+                        viewModel.deleteLocalCustomOcrRule(pkg)
+                    },
                     onClearExternalRules = { showFeedback(viewModel.clearExternalRules()) },
                     onResetRuleGovernance = { showFeedback(viewModel.resetRuleGovernance()) },
                     onExportDiagnostics = { launchExportDiagnostics() },
@@ -349,6 +385,27 @@ private fun QingPingRoot(viewModel: MainViewModel = viewModel()) {
             preview = pendingImportPreview,
             onDismiss = { viewModel.dismissImportPreview() },
             onConfirmImport = { viewModel.confirmExternalRuleImport() }
+        )
+    }
+
+    if (showScreenshotTeachSheet) {
+        ScreenshotTeachSheet(
+            installedApps = state.installedApps,
+            installedAppsLoaded = state.installedAppsLoaded,
+            appResolver = viewModel.appResolver,
+            existingCustomOcrRules = state.ruleState.effectiveCustomOcrRules,
+            excludedSkipPhrases = viewModel.builtinExcludedPhrases,
+            onLoadInstalledApps = { viewModel.loadInstalledApps(forceRefresh = false) },
+            onDismiss = { showScreenshotTeachSheet = false },
+            onSaveRule = { pkg, appName, skips, evidences, regionHint ->
+                viewModel.saveScreenshotTeachRule(
+                    packageName = pkg,
+                    appName = appName,
+                    skipKeywords = skips,
+                    adEvidenceKeywords = evidences,
+                    regionHint = regionHint
+                )
+            }
         )
     }
 }

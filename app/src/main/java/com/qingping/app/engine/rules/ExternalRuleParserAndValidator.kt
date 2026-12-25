@@ -126,18 +126,6 @@ object ExternalRuleParserAndValidator {
 
         val bundleVersion = extractVersionString(root) ?: "1.0"
 
-        if (!root.containsKey("appRules")) {
-            val isGkdStyle = root.containsKey("apps") ||
-                root.containsKey("globalGroups") ||
-                root.containsKey("categories")
-            val message = if (isGkdStyle) {
-                "暂不支持 GKD 或其他第三方规则格式，仅支持清屏原生 JSON 格式（需包含 appRules 数组）"
-            } else {
-                "非清屏原生规则格式：缺少 appRules 数组"
-            }
-            return fatalPreview(normalizedBundleName, bundleVersion, message)
-        }
-
         var schemaVersion = 1
         if (root.containsKey("schemaVersion")) {
             val rawSchema = root["schemaVersion"]
@@ -155,17 +143,53 @@ object ExternalRuleParserAndValidator {
             }
             schemaVersion = schemaNum
         }
-        if (root.keys.any { it !in setOf("schemaVersion", "bundleName", "name", "bundleVersion", "version", "importedAtMs", "appRules") }) {
+
+        val hasAppRulesKey = root.containsKey("appRules")
+        val hasOcrRulesKey = schemaVersion == 2 && root.containsKey("ocrRules")
+        if (!hasAppRulesKey && !hasOcrRulesKey) {
+            val isGkdStyle = root.containsKey("apps") ||
+                root.containsKey("globalGroups") ||
+                root.containsKey("categories")
+            val message = if (isGkdStyle) {
+                "暂不支持 GKD 或其他第三方规则格式，仅支持清屏原生 JSON 格式（需包含 appRules 数组）"
+            } else {
+                "非清屏原生规则格式：缺少 appRules 数组"
+            }
+            return fatalPreview(normalizedBundleName, bundleVersion, message)
+        }
+
+        val allowedRootKeys = if (schemaVersion == 2) ALLOWED_ROOT_KEYS_V2 else ALLOWED_ROOT_KEYS_V1
+        if (root.keys.any { it !in allowedRootKeys }) {
             return fatalPreview(normalizedBundleName, bundleVersion, "含有无法表达的包级条件")
         }
 
-        val rawRules = root["appRules"] as? List<*> ?: return fatalPreview(
-            normalizedBundleName,
-            bundleVersion,
-            "非清屏原生规则格式：appRules 必须为数组"
-        )
+        val rawRules: List<*> = if (hasAppRulesKey && root["appRules"] != null) {
+            root["appRules"] as? List<*> ?: return fatalPreview(
+                normalizedBundleName,
+                bundleVersion,
+                "非清屏原生规则格式：appRules 必须为数组"
+            )
+        } else if (schemaVersion == 2 && hasOcrRulesKey) {
+            emptyList<Any?>()
+        } else {
+            return fatalPreview(
+                normalizedBundleName,
+                bundleVersion,
+                "非清屏原生规则格式：appRules 必须为数组"
+            )
+        }
 
-        if (rawRules.isEmpty()) {
+        val rawOcrRules: List<*> = if (hasOcrRulesKey && root["ocrRules"] != null) {
+            root["ocrRules"] as? List<*> ?: return fatalPreview(
+                normalizedBundleName,
+                bundleVersion,
+                "非清屏原生规则格式：ocrRules 必须为数组"
+            )
+        } else {
+            emptyList<Any?>()
+        }
+
+        if (rawRules.isEmpty() && rawOcrRules.isEmpty()) {
             return fatalPreview(
                 normalizedBundleName,
                 bundleVersion,
@@ -178,6 +202,14 @@ object ExternalRuleParserAndValidator {
                 normalizedBundleName,
                 bundleVersion,
                 "规则数量超过上限（最多 $MAX_RULES 条，当前 ${rawRules.size} 条），已拒绝导入"
+            )
+        }
+
+        if (rawOcrRules.size > OcrCustomRuleValidator.MAX_CUSTOM_OCR_RULES) {
+            return fatalPreview(
+                normalizedBundleName,
+                bundleVersion,
+                "自定义 OCR 规则数量超过上限（最多 ${OcrCustomRuleValidator.MAX_CUSTOM_OCR_RULES} 条，当前 ${rawOcrRules.size} 条），已拒绝导入"
             )
         }
 
@@ -343,13 +375,167 @@ object ExternalRuleParserAndValidator {
             }
         }
 
-        val candidateBundle = if (acceptedRules.isNotEmpty()) {
+        val acceptedOcrRules = ArrayList<CustomOcrRule>()
+        val seenOcrScopes = HashSet<String>()
+        for ((index, item) in rawOcrRules.withIndex()) {
+            val fallbackId = "OCR#${index + 1}"
+            @Suppress("UNCHECKED_CAST")
+            val ocrObj = item as? Map<String, Any?>
+            if (ocrObj == null) {
+                rejectedEntries.add(RejectedRuleEntry(fallbackId, "OCR 规则条目格式错误，必须为对象"))
+                continue
+            }
+
+            if (ocrObj.keys.any { it in OcrCustomRuleValidator.FORBIDDEN_COORDINATE_KEYS }) {
+                val label = (ocrObj["packageName"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackId
+                rejectedEntries.add(RejectedRuleEntry(label, "OCR 规则禁止包含固定坐标信息"))
+                continue
+            }
+
+            if (ocrObj.keys.any { it !in ALLOWED_OCR_RULE_KEYS }) {
+                val label = (ocrObj["packageName"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackId
+                rejectedEntries.add(RejectedRuleEntry(label, "含有无法表达的 OCR 规则条件"))
+                continue
+            }
+
+            val rawPkgVal = ocrObj["packageName"]
+            if (rawPkgVal != null && rawPkgVal !is String) {
+                rejectedEntries.add(RejectedRuleEntry(fallbackId, "OCR 规则 packageName 必须为字符串或 null"))
+                continue
+            }
+            val pkgValidation = OcrCustomRuleValidator.validatePackageName(rawPkgVal)
+            if (!pkgValidation.valid) {
+                val label = rawPkgVal?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackId
+                rejectedEntries.add(RejectedRuleEntry(label, pkgValidation.errorReason ?: "包名校验失败"))
+                continue
+            }
+            val normalizedPkg = pkgValidation.normalized.takeIf { it.isNotEmpty() }
+            val scopeKey = customOcrRuleKey(normalizedPkg)
+            val scopeDisplay = normalizedPkg ?: "全局 OCR"
+            if (!seenOcrScopes.add(scopeKey)) {
+                rejectedEntries.add(RejectedRuleEntry(scopeDisplay, "同一规则包内存在重复 OCR 规则作用域，已跳过重复项"))
+                continue
+            }
+
+            val regionHint = when (val rawRegion = ocrObj["regionHint"]) {
+                null -> OcrRegionHint.ANY_TOP
+                is String -> OcrRegionHint.fromWireValue(rawRegion) ?: run {
+                    rejectedEntries.add(RejectedRuleEntry(scopeDisplay, "OCR 规则 regionHint 值无效：$rawRegion"))
+                    continue
+                }
+                else -> {
+                    rejectedEntries.add(RejectedRuleEntry(scopeDisplay, "OCR 规则 regionHint 必须为字符串"))
+                    continue
+                }
+            }
+
+            val rawSkipList = when (val v = ocrObj["skipKeywords"]) {
+                null -> emptyList<Any?>()
+                is List<*> -> v
+                else -> {
+                    rejectedEntries.add(RejectedRuleEntry(scopeDisplay, "OCR 规则 skipKeywords 必须为字符串数组"))
+                    continue
+                }
+            }
+            if (rawSkipList.size > OcrCustomRuleValidator.MAX_SKIP_KEYWORDS_PER_RULE) {
+                rejectedEntries.add(
+                    RejectedRuleEntry(
+                        scopeDisplay,
+                        "OCR 跳过词数量超过单条上限（最多 ${OcrCustomRuleValidator.MAX_SKIP_KEYWORDS_PER_RULE} 个）"
+                    )
+                )
+                continue
+            }
+
+            val rawEvidenceList = when (val v = ocrObj["adEvidenceKeywords"]) {
+                null -> emptyList<Any?>()
+                is List<*> -> v
+                else -> {
+                    rejectedEntries.add(RejectedRuleEntry(scopeDisplay, "OCR 规则 adEvidenceKeywords 必须为字符串数组"))
+                    continue
+                }
+            }
+            if (rawEvidenceList.size > OcrCustomRuleValidator.MAX_EVIDENCE_KEYWORDS_PER_RULE) {
+                rejectedEntries.add(
+                    RejectedRuleEntry(
+                        scopeDisplay,
+                        "OCR 广告特征词数量超过单条上限（最多 ${OcrCustomRuleValidator.MAX_EVIDENCE_KEYWORDS_PER_RULE} 个）"
+                    )
+                )
+                continue
+            }
+
+            val validSkipKeywords = ArrayList<String>()
+            val seenSkips = HashSet<String>()
+            var lastOcrRejectReason: String? = null
+            for (rawKw in rawSkipList) {
+                val kwStr = rawKw as? String
+                if (kwStr == null) {
+                    lastOcrRejectReason = "跳过词类型无效"
+                    continue
+                }
+                val res = OcrCustomRuleValidator.validateSkipKeyword(kwStr, builtinConfig.excludedSkipPhrases)
+                if (res.valid) {
+                    val dedupKey = res.normalized.replace(" ", "").lowercase(Locale.ROOT)
+                    if (seenSkips.add(dedupKey)) {
+                        validSkipKeywords.add(res.normalized)
+                    }
+                } else {
+                    lastOcrRejectReason = res.errorReason
+                }
+            }
+
+            val validEvidenceKeywords = ArrayList<String>()
+            val seenEvidence = HashSet<String>()
+            for (rawEv in rawEvidenceList) {
+                val evStr = rawEv as? String
+                if (evStr == null) {
+                    lastOcrRejectReason = "广告特征词类型无效"
+                    continue
+                }
+                val res = OcrCustomRuleValidator.validateAdEvidenceKeyword(evStr)
+                if (res.valid) {
+                    val dedupKey = res.normalized.replace(" ", "").lowercase(Locale.ROOT)
+                    if (seenEvidence.add(dedupKey)) {
+                        validEvidenceKeywords.add(res.normalized)
+                    }
+                } else {
+                    lastOcrRejectReason = res.errorReason
+                }
+            }
+
+            if (validSkipKeywords.isEmpty() && validEvidenceKeywords.isEmpty()) {
+                rejectedEntries.add(
+                    RejectedRuleEntry(
+                        scopeDisplay,
+                        lastOcrRejectReason ?: "缺少有效的跳过词或广告特征词"
+                    )
+                )
+                continue
+            }
+
+            val appName = (ocrObj["appName"] as? String)?.trim()?.take(64).orEmpty()
+            acceptedOcrRules.add(
+                CustomOcrRule(
+                    packageName = normalizedPkg,
+                    appName = appName,
+                    skipKeywords = validSkipKeywords,
+                    adEvidenceKeywords = validEvidenceKeywords,
+                    regionHint = regionHint,
+                    enabled = true,
+                    origin = CustomOcrRuleOrigin.EXTERNAL
+                )
+            )
+        }
+
+        val candidateBundle = if (acceptedRules.isNotEmpty() || acceptedOcrRules.isNotEmpty()) {
             ExternalRuleBundle(
                 schemaVersion = schemaVersion,
                 bundleName = normalizedBundleName,
                 bundleVersion = bundleVersion,
                 importedAtMs = nowMs,
-                rules = acceptedRules
+                rules = acceptedRules,
+                ocrRules = acceptedOcrRules
             )
         } else {
             null
@@ -362,9 +548,30 @@ object ExternalRuleParserAndValidator {
             rejectedEntries = rejectedEntries,
             conflictingPackages = conflictingPackages,
             candidateBundle = candidateBundle,
-            fatalError = null
+            fatalError = null,
+            acceptedOcrCount = candidateBundle?.ocrRules?.size ?: 0
         )
     }
+
+    private val ALLOWED_ROOT_KEYS_V1: Set<String> = setOf(
+        "schemaVersion",
+        "bundleName",
+        "name",
+        "bundleVersion",
+        "version",
+        "importedAtMs",
+        "appRules"
+    )
+
+    private val ALLOWED_ROOT_KEYS_V2: Set<String> = ALLOWED_ROOT_KEYS_V1 + "ocrRules"
+
+    private val ALLOWED_OCR_RULE_KEYS: Set<String> = setOf(
+        "packageName",
+        "appName",
+        "skipKeywords",
+        "adEvidenceKeywords",
+        "regionHint"
+    )
 
     private val ACTIVITY_NAME_REGEX = Regex("^\\.?[a-zA-Z_][a-zA-Z0-9_$]*(\\.[a-zA-Z_][a-zA-Z0-9_$]*)*$")
     private val VERSION_NAME_REGEX = Regex("^[0-9A-Za-z.][0-9A-Za-z._+-]{0,39}$")
@@ -516,7 +723,8 @@ object RuleMerger {
     fun merge(
         builtinConfig: SkipRuleConfig,
         externalBundle: ExternalRuleBundle?,
-        disabledRuleKeys: Set<String>
+        disabledRuleKeys: Set<String>,
+        localCustomOcrRules: List<CustomOcrRule> = emptyList()
     ): MergedRuleState {
         val builtinMap = builtinConfig.appRulesByPackage
         val externalMap = LinkedHashMap<String, AppSkipRule>()
@@ -586,6 +794,23 @@ object RuleMerger {
             appRulesByPackage = effectiveAppRules
         )
 
+        val sanitizedLocalOcr = localCustomOcrRules.mapNotNull { rule ->
+            OcrCustomRuleValidator.sanitizeRule(
+                rule = rule.copy(origin = CustomOcrRuleOrigin.LOCAL),
+                extraExcluded = builtinConfig.excludedSkipPhrases
+            )
+        }
+        val sanitizedExternalOcr = externalBundle?.ocrRules.orEmpty().mapNotNull { rule ->
+            OcrCustomRuleValidator.sanitizeRule(
+                rule = rule.copy(origin = CustomOcrRuleOrigin.EXTERNAL),
+                extraExcluded = builtinConfig.excludedSkipPhrases
+            )
+        }
+        val effectiveCustomOcr = ArrayList<CustomOcrRule>(sanitizedLocalOcr.size + sanitizedExternalOcr.size).apply {
+            sanitizedLocalOcr.filterTo(this) { it.enabled }
+            sanitizedExternalOcr.filterTo(this) { it.enabled }
+        }
+
         val disabledCount = governedRules.count { !it.enabled }
         val conflictCount = externalMap.keys.count { builtinMap.containsKey(it) }
 
@@ -599,7 +824,10 @@ object RuleMerger {
             activeCount = effectiveAppRules.size,
             externalBundleName = externalBundle?.bundleName,
             externalBundleVersion = externalBundle?.bundleVersion,
-            externalImportedAtMs = externalBundle?.importedAtMs
+            externalImportedAtMs = externalBundle?.importedAtMs,
+            localCustomOcrRules = sanitizedLocalOcr,
+            externalOcrRules = sanitizedExternalOcr,
+            effectiveCustomOcrRules = effectiveCustomOcr
         )
     }
 }
@@ -612,25 +840,146 @@ object ExternalRuleJsonCodec {
         root["bundleName"] = bundle.bundleName
         root["bundleVersion"] = bundle.bundleVersion
         root["importedAtMs"] = bundle.importedAtMs
-        root["appRules"] = bundle.rules.map { rule ->
-            LinkedHashMap<String, Any?>().apply {
-                put("packageName", rule.packageName)
-                put("appName", rule.appName)
-                put("viewIds", rule.viewIds.toList())
-                if (rule.keywords.isNotEmpty() || rule.scopedSplash == null) {
-                    put("keywords", rule.keywords)
-                }
-                val scoped = rule.scopedSplash
-                if (scoped != null && scoped.hasAnyConstraint) {
-                    val scopeMap = LinkedHashMap<String, Any?>()
-                    scoped.activityName?.let { scopeMap["activityName"] = it }
-                    scoped.versionName?.let { scopeMap["versionName"] = it }
-                    scoped.evidenceViewId?.let { scopeMap["evidenceViewId"] = it }
-                    put("scope", scopeMap)
-                }
-            }
+        root["appRules"] = bundle.rules.map { encodeAppRule(it) }
+        if (bundle.ocrRules.isNotEmpty()) {
+            root["ocrRules"] = bundle.ocrRules.map { encodeOcrRule(it, includeEnabled = false) }
         }
         return GovernanceJson.stringify(root)
+    }
+
+    fun exportV2PackJson(
+        bundleName: String,
+        bundleVersion: String,
+        nodeRules: List<AppSkipRule>,
+        ocrRules: List<CustomOcrRule>
+    ): String {
+        val safeName = bundleName.trim().ifEmpty { "清屏规则包" }.take(64)
+        val safeVersion = bundleVersion.trim().ifEmpty { "1.0" }.take(32)
+        val sanitizedOcr = ocrRules.mapNotNull { OcrCustomRuleValidator.sanitizeRule(it) }
+
+        val root = LinkedHashMap<String, Any?>()
+        root["schemaVersion"] = ExternalRuleParserAndValidator.SUPPORTED_SCHEMA_VERSION
+        root["bundleName"] = safeName
+        root["bundleVersion"] = safeVersion
+        if (nodeRules.isNotEmpty()) {
+            root["appRules"] = nodeRules.map { encodeAppRule(it) }
+        }
+        if (sanitizedOcr.isNotEmpty() || nodeRules.isEmpty()) {
+            root["ocrRules"] = sanitizedOcr.map { encodeOcrRule(it, includeEnabled = false) }
+        }
+        return GovernanceJson.stringify(root)
+    }
+
+    fun encodeLocalCustomOcrRules(rules: List<CustomOcrRule>): String {
+        val root = LinkedHashMap<String, Any?>()
+        root["schemaVersion"] = ExternalRuleParserAndValidator.SUPPORTED_SCHEMA_VERSION
+        root["ocrRules"] = rules.mapNotNull { OcrCustomRuleValidator.sanitizeRule(it) }
+            .take(OcrCustomRuleValidator.MAX_CUSTOM_OCR_RULES)
+            .map { encodeOcrRule(it, includeEnabled = true) }
+        return GovernanceJson.stringify(root)
+    }
+
+    fun decodeLocalCustomOcrRules(
+        raw: String,
+        builtinConfig: SkipRuleConfig? = null
+    ): List<CustomOcrRule> {
+        if (raw.toByteArray(Charsets.UTF_8).size > ExternalRuleParserAndValidator.MAX_RAW_BYTES) {
+            return emptyList()
+        }
+        val cleaned = raw.removePrefix("\uFEFF").trim()
+        if (cleaned.isEmpty()) return emptyList()
+
+        val parsed = try {
+            GovernanceJson.parse(cleaned)
+        } catch (_: JsonSyntaxException) {
+            return emptyList()
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        val root = parsed as? Map<String, Any?> ?: return emptyList()
+        val rawList = root["ocrRules"] as? List<*> ?: return emptyList()
+        val extraExcluded = builtinConfig?.excludedSkipPhrases.orEmpty()
+
+        val results = ArrayList<CustomOcrRule>()
+        val seenScopes = HashSet<String>()
+        for (item in rawList) {
+            if (results.size >= OcrCustomRuleValidator.MAX_CUSTOM_OCR_RULES) break
+            @Suppress("UNCHECKED_CAST")
+            val obj = item as? Map<String, Any?> ?: continue
+            if (obj.keys.any { it in OcrCustomRuleValidator.FORBIDDEN_COORDINATE_KEYS }) continue
+
+            val rawPkgVal = obj["packageName"]
+            if (rawPkgVal != null && rawPkgVal !is String) continue
+            val pkgVal = OcrCustomRuleValidator.validatePackageName(rawPkgVal)
+            if (!pkgVal.valid) continue
+            val normalizedPkg = pkgVal.normalized.takeIf { it.isNotEmpty() }
+            if (!seenScopes.add(customOcrRuleKey(normalizedPkg))) continue
+
+            val regionHint = when (val rawRegion = obj["regionHint"]) {
+                null -> OcrRegionHint.ANY_TOP
+                is String -> OcrRegionHint.fromWireValue(rawRegion) ?: OcrRegionHint.ANY_TOP
+                else -> OcrRegionHint.ANY_TOP
+            }
+            val enabled = (obj["enabled"] as? Boolean) ?: true
+            val appName = (obj["appName"] as? String)?.trim()?.take(64).orEmpty()
+            val rawSkips = (obj["skipKeywords"] as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+            val rawEvidence = (obj["adEvidenceKeywords"] as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+
+            val sanitized = OcrCustomRuleValidator.sanitizeRule(
+                rule = CustomOcrRule(
+                    packageName = normalizedPkg,
+                    appName = appName,
+                    skipKeywords = rawSkips,
+                    adEvidenceKeywords = rawEvidence,
+                    regionHint = regionHint,
+                    enabled = enabled,
+                    origin = CustomOcrRuleOrigin.LOCAL
+                ),
+                extraExcluded = extraExcluded
+            ) ?: continue
+            results.add(sanitized)
+        }
+        return results
+    }
+
+    private fun encodeAppRule(rule: AppSkipRule): Map<String, Any?> {
+        return LinkedHashMap<String, Any?>().apply {
+            put("packageName", rule.packageName)
+            put("appName", rule.appName)
+            put("viewIds", rule.viewIds.toList())
+            if (rule.keywords.isNotEmpty() || rule.scopedSplash == null) {
+                put("keywords", rule.keywords)
+            }
+            val scoped = rule.scopedSplash
+            if (scoped != null && scoped.hasAnyConstraint) {
+                val scopeMap = LinkedHashMap<String, Any?>()
+                scoped.activityName?.let { scopeMap["activityName"] = it }
+                scoped.versionName?.let { scopeMap["versionName"] = it }
+                scoped.evidenceViewId?.let { scopeMap["evidenceViewId"] = it }
+                put("scope", scopeMap)
+            }
+        }
+    }
+
+    private fun encodeOcrRule(rule: CustomOcrRule, includeEnabled: Boolean): Map<String, Any?> {
+        return LinkedHashMap<String, Any?>().apply {
+            rule.packageName?.trim()?.takeIf { it.isNotEmpty() && it != GLOBAL_SCOPE_KEY }?.let {
+                put("packageName", it)
+            }
+            rule.appName.trim().takeIf { it.isNotEmpty() }?.let {
+                put("appName", it)
+            }
+            if (rule.skipKeywords.isNotEmpty()) {
+                put("skipKeywords", rule.skipKeywords)
+            }
+            if (rule.adEvidenceKeywords.isNotEmpty()) {
+                put("adEvidenceKeywords", rule.adEvidenceKeywords)
+            }
+            put("regionHint", rule.regionHint.wireValue)
+            if (includeEnabled && !rule.enabled) {
+                put("enabled", false)
+            }
+        }
     }
 
     private val EMPTY_BASE_CONFIG = SkipRuleConfig(

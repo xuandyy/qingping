@@ -1,5 +1,7 @@
 package com.qingping.app.engine.ocr
 
+import com.qingping.app.engine.rules.CustomOcrRule
+
 data class OcrRect(
     val left: Int,
     val top: Int,
@@ -101,7 +103,8 @@ data class OcrScreenContext(
     val hasAccessibilityAdEvidence: Boolean = false,
     val isAdActivity: Boolean = false,
     val hasProtectedAccessibilityNode: Boolean = false,
-    val isMiniProgramHost: Boolean = false
+    val isMiniProgramHost: Boolean = false,
+    val customOcrRules: List<CustomOcrRule> = emptyList()
 )
 
 sealed interface OcrMatchDecision {
@@ -115,3 +118,12 @@ sealed interface OcrMatchDecision {
 
     data class NoAction(val reason: String) : OcrMatchDecision
 }
+
+data class OcrDiagnosis(
+    val decision: OcrMatchDecision,
+    val plainReason: String,
+    val suggestion: String,
+    val hasAdEvidence: Boolean,
+    val candidateBlockIds: Set<Int> = emptySet(),
+    val matchedAdEvidenceBlockIds: Set<Int> = emptySet()
+)

@@ -11,7 +11,10 @@ import com.qingping.app.QingPingApp
 import com.qingping.app.data.InstalledAppResolver
 import com.qingping.app.engine.SkipRuleConfig
 import com.qingping.app.engine.rules.MergedRuleState
+import com.qingping.app.engine.rules.OcrRegionHint
 import com.qingping.app.engine.rules.RuleImportPreview
+import com.qingping.app.engine.rules.customOcrRuleKey
+import java.util.Locale
 import com.qingping.app.model.AppBlockStat
 import com.qingping.app.model.AppConfig
 import com.qingping.app.model.BlockEvent
@@ -84,6 +87,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val repo = QingPingApp.from(appContext).repository
     val appResolver: InstalledAppResolver = repo.appResolver
+    val builtinExcludedPhrases: Set<String> = repo.builtinRuleConfig.excludedSkipPhrases.toSet()
 
     private val _selectedRange = MutableStateFlow(StatsRange.ALL)
     private val _refreshTick = MutableStateFlow(0L)
@@ -534,10 +538,129 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             emitStatusMessage(
                 if (saved) {
-                    "已导入外部规则（${bundle.rules.size} 条）"
+                    val pageCount = bundle.rules.size
+                    val ocrCount = bundle.ocrRules.size
+                    when {
+                        pageCount > 0 && ocrCount > 0 ->
+                            "已导入外部规则（页面 ${pageCount} 条 · OCR ${ocrCount} 条）"
+                        ocrCount > 0 ->
+                            "已导入外部 OCR 规则（${ocrCount} 条）"
+                        else ->
+                            "已导入外部规则（${pageCount} 条）"
+                    }
                 } else {
                     "外部规则写入失败，请检查本机可用空间后重试"
                 }
+            )
+        }
+    }
+
+    fun saveScreenshotTeachRule(
+        packageName: String,
+        appName: String,
+        skipKeywords: List<String>,
+        adEvidenceKeywords: List<String>,
+        regionHint: OcrRegionHint
+    ): String? {
+        val targetScopeKey = customOcrRuleKey(packageName)
+        val existing = repo.mergedRuleState.value.localCustomOcrRules
+            .firstOrNull { it.scopeKey == targetScopeKey }
+
+        val mergedSkips = (existing?.skipKeywords.orEmpty() + skipKeywords)
+            .distinctBy { it.trim().replace(" ", "").lowercase(Locale.ROOT) }
+        val mergedEvidence = (existing?.adEvidenceKeywords.orEmpty() + adEvidenceKeywords)
+            .distinctBy { it.trim().replace(" ", "").lowercase(Locale.ROOT) }
+        val resolvedRegion = when {
+            skipKeywords.isNotEmpty() -> regionHint
+            existing != null -> existing.regionHint
+            else -> regionHint
+        }
+        val resolvedAppName = appName.trim().ifEmpty {
+            existing?.appName?.ifBlank { null } ?: appResolver.resolveAppName(packageName)
+        }
+
+        val result = repo.upsertLocalCustomOcrRule(
+            packageName = packageName,
+            appName = resolvedAppName,
+            skipKeywords = mergedSkips,
+            adEvidenceKeywords = mergedEvidence,
+            regionHint = resolvedRegion
+        )
+        return result.fold(
+            onSuccess = {
+                emitStatusMessage("已为「$resolvedAppName」保存自定义 OCR 规则")
+                null
+            },
+            onFailure = { err ->
+                err.message ?: "保存自定义 OCR 规则失败"
+            }
+        )
+    }
+
+    fun addCustomOcrWord(
+        packageName: String?,
+        appName: String,
+        word: String,
+        isSkipWord: Boolean,
+        regionHint: OcrRegionHint
+    ): String? {
+        val resolvedAppName = if (packageName.isNullOrBlank()) {
+            ""
+        } else {
+            appName.trim().ifEmpty { appResolver.resolveAppName(packageName) }
+        }
+        val result = repo.addCustomOcrWord(
+            packageName = packageName,
+            appName = resolvedAppName,
+            word = word,
+            isSkipWord = isSkipWord,
+            regionHint = regionHint
+        )
+        return result.fold(
+            onSuccess = {
+                val typeLabel = if (isSkipWord) "跳过词" else "广告证据词"
+                emitStatusMessage("已添加$typeLabel「${word.trim()}」")
+                null
+            },
+            onFailure = { err ->
+                err.message ?: "添加自定义词失败"
+            }
+        )
+    }
+
+    fun removeCustomOcrWord(
+        packageName: String?,
+        word: String,
+        isSkipWord: Boolean
+    ) {
+        repo.removeCustomOcrWord(packageName, word, isSkipWord)
+        emitStatusMessage("已移除「$word」")
+    }
+
+    fun deleteLocalCustomOcrRule(packageName: String?) {
+        repo.deleteLocalCustomOcrRule(packageName)
+        emitStatusMessage("已删除自定义 OCR 规则")
+    }
+
+    fun exportRulePackToUri(uri: Uri) {
+        viewModelScope.launch {
+            val exported = withContext(Dispatchers.IO) {
+                try {
+                    val json = repo.exportOcrAndExternalRulePackJson()
+                    val out = appContext.contentResolver.openOutputStream(uri, "wt")
+                        ?: appContext.contentResolver.openOutputStream(uri)
+                        ?: return@withContext false
+                    out.use { stream ->
+                        stream.write(json.toByteArray(Charsets.UTF_8))
+                        stream.flush()
+                    }
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            emitStatusMessage(
+                if (exported) "已导出规则包（仅含规则 JSON，不含图片）" else "导出规则包失败，请重试"
             )
         }
     }

@@ -55,6 +55,7 @@ fun GuardScreen(
     onSetWarmResumeSkip: (Boolean) -> Unit,
     onSetOcrFallback: (Boolean, Boolean) -> Unit,
     onSetMiniProgramOcr: (Boolean) -> Unit,
+    onOpenScreenshotTeach: () -> Unit = {},
     onToggleMistap: (Boolean) -> Unit,
     onSelectMistapWindow: (Int) -> Unit,
     onToggleToast: (Boolean) -> Unit,
@@ -453,6 +454,40 @@ fun GuardScreen(
                             checked = config.miniProgramOcrEnabled,
                             enabled = config.masterEnabled && config.splashSkipEnabled,
                             onCheckedChange = onSetMiniProgramOcr
+                        )
+                    }
+                    HairlineDivider(startIndent = 28.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenScreenshotTeach()
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "漏拦自救 · 选一张截图教清屏认一次",
+                                color = colors.inkPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "本地内存中识别并试跑，不保存图片",
+                                color = colors.inkSecondary,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "去教一次 ›",
+                            color = colors.cobalt,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                     HairlineDivider()

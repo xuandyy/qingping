@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qingping.app.data.InstalledAppResolver
+import com.qingping.app.engine.rules.OcrRegionHint
 import com.qingping.app.model.ShizukuAvailability
 import com.qingping.app.service.AccessibilitySelfHealer
 import com.qingping.app.service.KeepAliveInspector
@@ -89,7 +90,19 @@ fun SettingsScreen(
     onLoadInstalledApps: () -> Unit,
     onToggleWhitelist: (String) -> Unit,
     onToggleRule: (ruleKey: String, enabled: Boolean) -> Unit,
+    excludedSkipPhrases: Collection<String> = emptyList(),
     onRequestImportRules: () -> Unit,
+    onRequestExportRulePack: () -> Unit = {},
+    onOpenScreenshotTeach: () -> Unit = {},
+    onAddCustomOcrWord: (
+        packageName: String?,
+        appName: String,
+        word: String,
+        isSkipWord: Boolean,
+        regionHint: OcrRegionHint
+    ) -> String? = { _, _, _, _, _ -> null },
+    onRemoveCustomOcrWord: (packageName: String?, word: String, isSkipWord: Boolean) -> Unit = { _, _, _ -> },
+    onDeleteLocalCustomOcrRule: (packageName: String?) -> Unit = {},
     onClearExternalRules: () -> Unit,
     onResetRuleGovernance: () -> Unit,
     onExportDiagnostics: () -> Unit,
@@ -370,10 +383,13 @@ fun SettingsScreen(
             Column {
                 SectionLabel("规则治理与外部导入")
                 UtilitySurfaceCard {
+                    val customOcrWordCount = state.ruleState.effectiveCustomOcrRules.sumOf {
+                        it.skipKeywords.size + it.adEvidenceKeywords.size
+                    }
                     val ruleSummary = buildString {
-                        append("内置 ${state.ruleState.builtinCount} 条 · 外部 ${state.ruleState.externalCount} 条 · 已禁用 ${state.ruleState.disabledCount} 条")
-                        if (state.ruleState.conflictCount > 0) {
-                            append(" · 冲突 ${state.ruleState.conflictCount} 条")
+                        append("已启用 ${state.ruleState.activeCount} 条规则 · $customOcrWordCount 条 OCR 自定义词")
+                        if (state.ruleState.externalCount > 0) {
+                            append("（含外部 ${state.ruleState.externalCount} 条）")
                         }
                     }
                     Row(
@@ -381,19 +397,16 @@ fun SettingsScreen(
                             .fillMaxWidth()
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onLoadInstalledApps()
                                 showRuleGovernanceSheet = true
                             }
-                            .padding(horizontal = 16.dp, vertical = 15.dp),
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (state.ruleState.externalCount > 0) {
-                                    "当前生效 ${state.ruleState.activeCount} 条规则（含外部规则）"
-                                } else {
-                                    "当前生效 ${state.ruleState.activeCount} 条开屏规则"
-                                },
+                                text = "规则管理与自定义词",
                                 color = colors.inkPrimary,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -410,6 +423,42 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
                             text = "管理 ›",
+                            color = colors.cobalt,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    HairlineDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenScreenshotTeach()
+                            }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "选图教清屏",
+                                color = colors.inkPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "选一张漏拦截图本地识别试跑，并保存专属识别词",
+                                color = colors.inkSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = "去教一次 ›",
                             color = colors.cobalt,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
@@ -608,10 +657,22 @@ fun SettingsScreen(
     if (showRuleGovernanceSheet) {
         RuleGovernanceSheet(
             ruleState = state.ruleState,
+            installedApps = state.installedApps,
+            installedAppsLoaded = state.installedAppsLoaded,
             appResolver = appResolver,
+            excludedSkipPhrases = excludedSkipPhrases,
+            onLoadInstalledApps = onLoadInstalledApps,
             onDismiss = { showRuleGovernanceSheet = false },
             onToggleRule = onToggleRule,
             onRequestImportRules = onRequestImportRules,
+            onRequestExportRulePack = onRequestExportRulePack,
+            onOpenScreenshotTeach = {
+                showRuleGovernanceSheet = false
+                onOpenScreenshotTeach()
+            },
+            onAddCustomOcrWord = onAddCustomOcrWord,
+            onRemoveCustomOcrWord = onRemoveCustomOcrWord,
+            onDeleteLocalCustomOcrRule = onDeleteLocalCustomOcrRule,
             onClearExternalRules = onClearExternalRules,
             onResetRuleGovernance = onResetRuleGovernance
         )

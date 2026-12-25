@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light dark" />
-  <title>清屏 v1.1.1 · 功能与使用说明</title>
+  <title>清屏 v1.2.0 · 功能与使用说明</title>
   <style>
     :root {
       --canvas: #F5F7FA;
@@ -1003,14 +1003,14 @@
 <body>
   <nav class="toc-wrap" aria-label="文档快速目录">
     <div class="toc-inner">
-      <span class="toc-brand">清屏 v1.1.1</span>
+      <span class="toc-brand">清屏 v1.2.0</span>
       <a class="toc-link" href="#positioning">产品定位</a>
       <a class="toc-link" href="#dual-layer">双层跳过机制</a>
       <a class="toc-link" href="#reconnect">断连排查与自动重连</a>
       <a class="toc-link" href="#keepalive">保活与受限设置</a>
       <a class="toc-link" href="#privacy">隐私与零联网清单</a>
       <a class="toc-link" href="#faq">FAQ 与能力边界</a>
-      <a class="toc-link" href="#changelog">v1.1.1 更新说明</a>
+      <a class="toc-link" href="#changelog">v1.2.0 更新说明</a>
     </div>
   </nav>
 
@@ -1032,7 +1032,7 @@
           </div>
         </div>
         <div class="meta-tags">
-          <span class="pill cobalt">v1.1.1</span>
+          <span class="pill cobalt">v1.2.0</span>
           <span class="pill green">零联网权限</span>
           <span class="pill">纯本地单文件文档</span>
         </div>
@@ -1097,6 +1097,7 @@
             <li><strong>严格按需短暂触发：</strong>仅在进入应用后的 9.5 秒开屏保护窗内，且第一层无障碍未命中时短暂抓取画面分析（单次启动最多 5 帧、帧间隔 1.15 秒；识别到常规应用首页即提前停止），绝不在日常使用中持续截屏。</li>
             <li><strong>三重证据交叉核验：</strong>必须同时结合「跳过/倒计时文字（兼容细圆环描边产生的括号噪点）+ 广告证据（广告标识/互动跳转/活动引导或专属开屏页特征等）+ 按钮形状/描边像素轮廓（胶囊、圆角矩形、圆形进度环、白描边/暗底胶囊）」，支持右上/左上/右下及顶部居中开屏跳过，并排除常规底部导航与付费/VIP 邻接文字；<strong>证据不足宁可漏拦也绝不误触</strong>。</li>
             <li><strong>微信/支付宝小程序开屏补查：</strong>进入小程序容器时，仅针对<strong>左上角广告出口</strong>做局部放大识别并<strong>硬排除右上角退出胶囊</strong>；必须同时满足「跳过语义 + 广告标识 + ≥2 秒短倒计时」，且自动避让支付、登录与验证界面。</li>
+            <li><strong>看图防误触：</strong>进入聊天、浏览器或相册的<strong>图片预览页</strong>时自动暂停 OCR 采样与点击，不再误点保存或转发的开屏广告截图。</li>
             <li><strong>纯本地零留存 + 自动释放内存：</strong>使用安装包内置的 ML Kit 中文离线模型，画面仅在内存中处理并用完立即回收释放，<strong>不保存截图、不写日志、不存页面文字、不上传</strong>；闲置 2 分钟或关闭功能/无障碍服务时自动卸载模型释放内存。</li>
           </ul>
         </article>
@@ -1140,14 +1141,15 @@
         <div class="card">
           <div class="card-pad">
             <div class="layer-head">
-              <span class="layer-badge l1">设置 · 规则治理</span>
-              <span class="pill">纯离线导入</span>
+              <span class="layer-badge l1">设置 · 规则治理与漏拦自救</span>
+              <span class="pill">v2 导入导出 · 零坐标</span>
             </div>
-            <h3 style="margin: 0 0 8px; font-size: 16px;">规则治理与清屏原生 JSON 外部导入</h3>
+            <h3 style="margin: 0 0 8px; font-size: 16px;">漏拦自救、OCR 自定义词与规则包导入/导出</h3>
             <ul class="clean-list">
-              <li><strong>离线导入与冲突提示：</strong>在「设置 → 规则治理与外部导入」通过系统文件选择器离线导入<strong>清屏原生 JSON</strong>（兼容 v1 与 v2，v2 的页面类名、应用版本与证据控件均为可选限定，不再锁死精确版本或固定类名）；同包名支持预览并覆盖内置（禁用外部规则后自动回退内置），单条不合规则仅跳过该条并清晰展示原因。</li>
-              <li><strong>单条启停与恢复默认：</strong>支持内置与外部规则逐条启停及一键恢复默认，方便按个人习惯微调。</li>
-              <li><strong>硬性安全底线不可覆写：</strong>严格拒绝<strong>固定坐标点击（<code>tapPoint</code>）</strong>、高危词及受保护系统/支付包名，<strong>内置排除词与支付安全保护不可被外部规则覆写</strong>。</li>
+              <li><strong>漏拦自救「选一张截图，教清屏认一次」：</strong>在「守护」页或「设置 → 规则治理与外部导入 → 选图教清屏」选一张开屏截图，纯内存本地识别并用白话解释未拦原因，点选跳过词与可选广告证据词后可立即试跑准星预览；保存后仅对所选应用生效，截图全程不保存、不上传。</li>
+              <li><strong>「OCR 自定义词」轻量编辑：</strong>在「规则管理与自定义词 → OCR 自定义词」按应用或全局增删跳过词和广告证据词，不暴露底层对比度/边框等参数。</li>
+              <li><strong>外部规则包 v2 一键导入/导出：</strong>兼容 v1 与 v2（v2 可选 <code>scope</code> 并扩充 <code>ocrRules</code>，仅含包名/全局标记、跳过词、广告证据词与粗略区域，不含截图或纯坐标）；支持冲突预览覆盖内置、逐条启停与一键恢复默认。</li>
+              <li><strong>三道底层安全护栏写死不可绕过：</strong>① 敏感/受保护页面一票否决；② 高危词、商业诱导词及内置排除短语禁止作为跳过词；③ 坚决不做纯盲点坐标（拒绝 <code>tapPoint</code> 等一切坐标字段）。</li>
             </ul>
           </div>
         </div>
@@ -1541,9 +1543,9 @@
                 <td>普通非 Root 应用无权屏蔽其他 App 读取陀螺仪/加速度计。清屏通过尽快跳过开屏，以及在摇一摇触发跳转弹窗或跳走时立刻取消/拉回来缓解打扰。</td>
               </tr>
               <tr>
-                <td><strong>银行 / 支付 / 密码受保护页</strong></td>
+                <td><strong>银行 / 支付 / 密码 / 看图预览页</strong></td>
                 <td><span class="badge limit">主动避让</span></td>
-                <td>系统会对敏感页面施加 <code>FLAG_SECURE</code> 或无障碍隔离，清屏自身也内置受保护界面检测，遇到支付、密码、授权等页面一律不截屏、不点击。</td>
+                <td>系统会对敏感页面施加 <code>FLAG_SECURE</code> 或无障碍隔离，清屏自身也内置受保护界面检测与看图防误触：遇到支付、密码、授权页或聊天/浏览器/相册图片预览页时一律暂停 OCR 与点击。</td>
               </tr>
               <tr>
                 <td><strong>系统极限杀后台 / 强行停止</strong></td>
@@ -1607,8 +1609,22 @@
       <div class="card">
         <div class="release-block">
           <div class="release-head">
-            <span class="release-ver">v1.1.1</span>
+            <span class="release-ver">v1.2.0</span>
             <span class="pill cobalt">当前版本</span>
+          </div>
+          <ul class="clean-list">
+            <li><strong>看图防误触：</strong>进入聊天、浏览器或相册图片预览页时自动暂停 OCR 与点击，不再误点保存或转发的开屏广告截图。</li>
+            <li><strong>漏拦自救「选一张截图，教清屏认一次」：</strong>在「守护」页与设置页新增选图教清屏向导，纯内存本地识别并用白话解释未拦原因，支持点选跳过词与可选广告证据词、试跑准星预览，仅对所选应用生效，截图不保存、不上传。</li>
+            <li><strong>「OCR 自定义词」轻量编辑：</strong>在「规则管理与自定义词」新增「OCR 自定义词」标签，支持按应用或全局增删跳过词和广告证据词，不暴露底层对比度/边框参数。</li>
+            <li><strong>外部规则包 v2 扩充 <code>ocrRules</code> 与一键导入/导出：</strong>v2 新增 <code>ocrRules</code> 并支持一键导入/导出（仅含包名/全局标记、跳过词、广告证据词与粗略区域，不含任何截图或纯坐标）。</li>
+            <li><strong>三道底层安全护栏写死：</strong>敏感页一票否决、危险词禁止作为跳过词、不做纯盲点坐标，所有自定义词与外部规则均不可绕过。</li>
+          </ul>
+        </div>
+
+        <div class="release-block">
+          <div class="release-head">
+            <span class="release-ver">v1.1.1</span>
+            <span class="pill">历史版本</span>
           </div>
           <ul class="clean-list">
             <li><strong>慢启动覆盖、顶部居中与专属开屏 OCR 增强：</strong>冷启动检测窗扩展至 9.5 秒，本地 OCR 保持 1.15 秒间隔、最多采样 5 帧并在识别到常规应用首页时提前终止；新增顶部居中圆环「跳过」（兼容薄圆环描边 OCR 括号噪点及双路互动跳转证据）、浅色背景混合跳过兜底与专属开屏页（如 <code>LodingActivity</code>/<code>StartUpPagerActivity</code>）倒计时/活动引导识别，继续严格拦截常规导航页与付费邻接区域。</li>
@@ -1667,7 +1683,7 @@
     </section>
 
     <footer>
-      <span>清屏（<code>com.qingping.app</code>）· v1.1.1 功能与使用说明</span>
+      <span>清屏（<code>com.qingping.app</code>）· v1.2.0 功能与使用说明</span>
       <span>单文件离线文档 · 无外部依赖 · 支持手机/电脑阅读与直接打印</span>
     </footer>
   </main>

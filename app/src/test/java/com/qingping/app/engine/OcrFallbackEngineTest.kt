@@ -1244,12 +1244,25 @@ class OcrFallbackEngineTest {
                     OcrTextBlock(id = 12, text = "发现", bounds = OcrRect(620, 2240, 740, 2320)),
                     OcrTextBlock(id = 13, text = "我的", bounds = OcrRect(880, 2240, 1000, 2320))
                 ),
-                packageName = "com.tencent.mm",
-                activityName = "com.tencent.mm.ui.LauncherUI"
+                packageName = "com.example.social",
+                activityName = "com.example.social.ui.MainActivity"
             )
         )
         assertTrue(normalHome is OcrMatchDecision.NoAction)
         assertEquals("normal_app_ui_detected", (normalHome as OcrMatchDecision.NoAction).reason)
+
+        // 6. Protected package (non-mini-program WeChat) is hard-vetoed as protected_package
+        val protectedHost = engine.evaluate(
+            context(
+                blocks = listOf(
+                    OcrTextBlock(id = 10, text = "跳过广告", bounds = OcrRect(850, 100, 1020, 170))
+                ),
+                packageName = "com.tencent.mm",
+                activityName = "com.tencent.mm.ui.LauncherUI"
+            )
+        )
+        assertTrue(protectedHost is OcrMatchDecision.NoAction)
+        assertEquals("protected_package", (protectedHost as OcrMatchDecision.NoAction).reason)
     }
 
     @Test
