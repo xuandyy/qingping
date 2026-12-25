@@ -696,11 +696,11 @@ class QingPingAccessibilityService : AccessibilityService() {
             } else {
                 val actionId = verificationActionCounter.incrementAndGet()
                 val sourceActivity = currentActivityName
-                val ruleSource = repo.resolveRuleSourceForPackage(
-                    packageName = pkg,
-                    scopedRuleMatched = (decision as? MatchDecision.ClickNode)?.scopedRule == true,
-                    ruleLabel = label
-                )
+                val ruleSource = when (decision) {
+                    is MatchDecision.ClickNode -> decision.ruleSource
+                    is MatchDecision.TapNormalized -> decision.ruleSource
+                    MatchDecision.None -> RuleSource.BUILTIN
+                }
                 if (perform {
                         val snapshot = PendingActionSnapshot(
                             actionId = actionId,

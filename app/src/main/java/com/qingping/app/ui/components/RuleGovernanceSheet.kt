@@ -445,9 +445,9 @@ private fun GovernedRuleRow(
                 )
                 if (rule.conflictsWithBuiltin) {
                     RuleBadge(
-                        label = "覆盖内置",
-                        background = colors.pendingBg,
-                        foreground = colors.pendingText
+                        label = if (rule.enabled) "覆盖内置" else "已停用 · 内置生效",
+                        background = if (rule.enabled) colors.pendingBg else colors.subtleBlock,
+                        foreground = if (rule.enabled) colors.pendingText else colors.inkSecondary
                     )
                 } else if (rule.overriddenByExternal) {
                     RuleBadge(

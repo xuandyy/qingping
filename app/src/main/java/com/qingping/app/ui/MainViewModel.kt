@@ -36,6 +36,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -127,77 +129,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         )
 
+        // 1. 轻量内存状态流（配置、保活、规则与界面预览，不触发数据库查询）
         viewModelScope.launch {
-            val coreFlow = combine(
+            val statusFlow = combine(
                 repo.config,
-                repo.statsVersion,
-                _selectedRange,
                 _refreshTick,
-                QingPingAccessibilityService.isRunning
-            ) { config, _, range, _, _ ->
-                Pair(config, range)
+                QingPingAccessibilityService.isRunning,
+                GuardianForegroundService.isRunning,
+                GuardianForegroundService.recoveryChange
+            ) { config, _, _, _, _ ->
+                config
             }
 
-            val serviceStatus = combine(
-                GuardianForegroundService.isRunning,
-                GuardianForegroundService.recoveryChange,
+            val extraStatusFlow = combine(
                 QingPingAccessibilityService.screenshotCapableFlow,
-                AccessibilitySelfHealer.isHealing
-            ) { running, change, screenshotCapable, healing ->
-                Pair(Triple(running, change, screenshotCapable), healing)
+                AccessibilitySelfHealer.isHealing,
+                repo.writeIssue,
+                _installed
+            ) { _, _, writeIssue, installed ->
+                Pair(writeIssue, installed)
             }
 
             val governanceFlow = combine(
                 repo.mergedRuleState,
-                repo.diagnosticVersion,
                 _pendingImportPreview
-            ) { ruleState, _, pendingPreview ->
+            ) { ruleState, pendingPreview ->
                 Pair(ruleState, pendingPreview)
             }
 
             combine(
-                coreFlow,
-                _installed,
-                repo.writeIssue,
-                serviceStatus,
+                statusFlow,
+                extraStatusFlow,
                 governanceFlow
-            ) { core, installed, issue, _, governance ->
-                Triple(Pair(core, installed), issue, governance)
-            }.collect { (coreAndInstalled, writeIssue, governance) ->
-                val (core, installed) = coreAndInstalled
-                val (config, range) = core
+            ) { config, (writeIssue, installed), (ruleState, pendingPreview) ->
+                Triple(config, Pair(writeIssue, installed), Pair(ruleState, pendingPreview))
+            }.collect { (config, extra, governance) ->
+                val (writeIssue, installed) = extra
                 val (ruleState, pendingPreview) = governance
                 val keepAlive = inspectKeepAlive(config)
-                val diagCount = try {
-                    withContext(Dispatchers.IO) { repo.getDiagnosticCount() }
-                } catch (_: android.database.SQLException) {
-                    _uiState.value.diagnosticCount
-                }
-                val read = try { withContext(Dispatchers.IO) {
-                    val now = System.currentTimeMillis()
-                    Triple(
-                        repo.getSummary(now),
-                        repo.getAppStats(range, now),
-                        config.whitelistPackages.map { appResolver.resolveAppName(it) }.sorted()
+                _uiState.update {
+                    it.copy(
+                        config = config,
+                        keepAlive = keepAlive,
+                        statsWriteIssue = writeIssue,
+                        installedApps = installed.apps,
+                        installedAppsLoaded = installed.loaded,
+                        splashRuleCount = ruleState.activeCount,
+                        ruleState = ruleState,
+                        pendingImportPreview = pendingPreview
                     )
-                } } catch (_: android.database.SQLException) { null }
+                }
+            }
+        }
+
+        // 2. 统计查询流（仅在统计写入、切换时间区间或手动/前台刷新时查询 SQLite）
+        viewModelScope.launch {
+            combine(
+                repo.statsVersion,
+                _selectedRange,
+                _refreshTick
+            ) { _, range, _ ->
+                range
+            }.collect { range ->
+                val read = try {
+                    withContext(Dispatchers.IO) {
+                        val now = System.currentTimeMillis()
+                        Pair(repo.getSummary(now), repo.getAppStats(range, now))
+                    }
+                } catch (_: android.database.SQLException) {
+                    null
+                }
                 if (read == null) {
                     _uiState.update {
                         it.copy(
-                            config = config,
-                            keepAlive = keepAlive,
-                            statsReadIssue = true,
-                            statsWriteIssue = writeIssue,
-                            ruleState = ruleState,
-                            splashRuleCount = ruleState.activeCount,
-                            diagnosticCount = diagCount,
-                            pendingImportPreview = pendingPreview
+                            selectedRange = range,
+                            statsReadIssue = true
                         )
                     }
                     return@collect
                 }
-                val (summary, stats, whitelistNames) = read
-
+                val (summary, stats) = read
                 var rangeTotal = 0
                 var rangeSplash = 0
                 var rangeMistap = 0
@@ -206,26 +217,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     rangeSplash += item.splashCount
                     rangeMistap += item.mistapCount
                 }
-
-                _uiState.value = MainUiState(
-                    config = config,
-                    keepAlive = keepAlive,
-                    summary = summary,
-                    statsWriteIssue = writeIssue,
-                    selectedRange = range,
-                    rangeTotal = rangeTotal,
-                    rangeSplash = rangeSplash,
-                    rangeMistap = rangeMistap,
-                    appStats = stats,
-                    whitelistPreviewNames = whitelistNames,
-                    installedApps = installed.apps,
-                    installedAppsLoaded = installed.loaded,
-                    splashRuleCount = ruleState.activeCount,
-                    ruleState = ruleState,
-                    diagnosticCount = diagCount,
-                    pendingImportPreview = pendingPreview
-                )
+                _uiState.update {
+                    it.copy(
+                        summary = summary,
+                        statsReadIssue = false,
+                        selectedRange = range,
+                        rangeTotal = rangeTotal,
+                        rangeSplash = rangeSplash,
+                        rangeMistap = rangeMistap,
+                        appStats = stats
+                    )
+                }
             }
+        }
+
+        // 3. 诊断计数流（仅诊断表变更时查询）
+        viewModelScope.launch {
+            repo.diagnosticVersion.collect {
+                val diagCount = try {
+                    withContext(Dispatchers.IO) { repo.getDiagnosticCount() }
+                } catch (_: android.database.SQLException) {
+                    return@collect
+                }
+                _uiState.update { it.copy(diagnosticCount = diagCount) }
+            }
+        }
+
+        // 4. 白名单展示名称流（仅白名单集合变化时解析应用名）
+        viewModelScope.launch {
+            repo.config
+                .map { it.whitelistPackages }
+                .distinctUntilChanged()
+                .collect { packages ->
+                    val whitelistNames = withContext(Dispatchers.IO) {
+                        packages.map { appResolver.resolveAppName(it) }.sorted()
+                    }
+                    _uiState.update { it.copy(whitelistPreviewNames = whitelistNames) }
+                }
         }
         refreshStatus()
     }

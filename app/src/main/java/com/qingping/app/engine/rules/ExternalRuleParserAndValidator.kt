@@ -572,12 +572,12 @@ object RuleMerger {
         val effectiveAppRules = LinkedHashMap<String, AppSkipRule>()
         for ((pkg, builtinRule) in builtinMap) {
             if (ruleKeyFor(RuleSource.BUILTIN, pkg) !in disabledRuleKeys) {
-                effectiveAppRules[pkg] = builtinRule
+                effectiveAppRules[pkg] = builtinRule.copy(source = RuleSource.BUILTIN)
             }
         }
         for ((pkg, extRule) in externalMap) {
             if (pkg in enabledExternalPackages) {
-                effectiveAppRules[pkg] = extRule.copy(tapPoint = null)
+                effectiveAppRules[pkg] = extRule.copy(tapPoint = null, source = RuleSource.EXTERNAL)
             }
         }
 
@@ -633,7 +633,20 @@ object ExternalRuleJsonCodec {
         return GovernanceJson.stringify(root)
     }
 
-    fun fromStorageJson(raw: String): ExternalRuleBundle? {
+    private val EMPTY_BASE_CONFIG = SkipRuleConfig(
+        globalSkipKeywords = emptyList(),
+        excludedSkipPhrases = emptyList(),
+        jumpDialogHints = emptyList(),
+        jumpDialogSafeTargetHints = emptyList(),
+        jumpDialogCancelLabels = emptyList(),
+        defaultSafeBridgePackages = emptySet(),
+        appRulesByPackage = emptyMap()
+    )
+
+    fun fromStorageJson(
+        raw: String,
+        builtinConfig: SkipRuleConfig? = null
+    ): ExternalRuleBundle? {
         if (raw.toByteArray(Charsets.UTF_8).size > ExternalRuleParserAndValidator.MAX_RAW_BYTES) {
             return null
         }
@@ -664,16 +677,23 @@ object ExternalRuleJsonCodec {
             else -> return null
         }
         if (schemaVersion == 2) {
-            val emptyBase = SkipRuleConfig(globalSkipKeywords = emptyList(), excludedSkipPhrases = emptyList(),
-                jumpDialogHints = emptyList(), jumpDialogSafeTargetHints = emptyList(),
-                jumpDialogCancelLabels = emptyList(), defaultSafeBridgePackages = emptySet(), appRulesByPackage = emptyMap())
-            return ExternalRuleParserAndValidator.parseAndValidate(raw, emptyBase, nowMs = importedAtMs).candidateBundle
+            return ExternalRuleParserAndValidator.parseAndValidate(
+                rawJson = raw,
+                builtinConfig = builtinConfig ?: EMPTY_BASE_CONFIG,
+                nowMs = importedAtMs
+            ).candidateBundle
         }
         if (root.keys.any { it !in setOf("schemaVersion", "bundleName", "bundleVersion", "importedAtMs", "appRules") }) return null
         val rawRules = root["appRules"] as? List<*> ?: return null
         if (rawRules.isEmpty() || rawRules.size > ExternalRuleParserAndValidator.MAX_RULES) {
             return null
         }
+
+        val excludedPhrasesLower = builtinConfig?.excludedSkipPhrases
+            .orEmpty()
+            .map { it.trim().lowercase(Locale.ROOT) }
+            .filter { it.isNotEmpty() }
+            .toSet()
 
         val rules = ArrayList<AppSkipRule>(rawRules.size)
         val seen = HashSet<String>()
@@ -701,7 +721,7 @@ object ExternalRuleJsonCodec {
             val rawKeywords = (obj["keywords"] as? List<*>) ?: emptyList<Any?>()
             if (rawKeywords.size > ExternalRuleParserAndValidator.MAX_KEYWORDS_PER_RULE) continue
             val keywords = rawKeywords.mapNotNull { (it as? String)?.trim() }
-                .filter { ExternalRuleParserAndValidator.validateKeyword(it, emptySet()) == null }
+                .filter { ExternalRuleParserAndValidator.validateKeyword(it, excludedPhrasesLower) == null }
                 .distinct()
 
             if (viewIds.isEmpty() && keywords.isEmpty()) continue

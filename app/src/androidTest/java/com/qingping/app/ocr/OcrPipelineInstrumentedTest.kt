@@ -22,6 +22,7 @@ import com.qingping.app.engine.ocr.OcrSkipDecisionEngine
 import com.qingping.app.engine.ocr.OcrTextBlock
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -86,6 +87,11 @@ class OcrPipelineInstrumentedTest {
                     packageName = "com.example.synthetic.onboarding"
                 )
                 assertTrue(
+                    "Expected OCR to read synthetic onboarding text before asserting NoAction; " +
+                        "blocks=${formatBlocks(blocks, onboardingBitmap.width, onboardingBitmap.height)}",
+                    blocks.any { it.text.contains("跳过") || it.text.contains("引导") }
+                )
+                assertTrue(
                     "Expected NoAction for onboarding screen without ad evidence, got $decision; " +
                         "blocks=${formatBlocks(blocks, onboardingBitmap.width, onboardingBitmap.height)}; " +
                         "shapes=$shapeMap",
@@ -112,6 +118,11 @@ class OcrPipelineInstrumentedTest {
                     packageName = "com.example.synthetic.payment"
                 )
                 assertTrue(
+                    "Expected OCR to read both skip pill and protected payment text; " +
+                        "blocks=${formatBlocks(blocks, paymentBitmap.width, paymentBitmap.height)}",
+                    blocks.any { it.text.contains("跳过") } && blocks.any { it.text.contains("支付") }
+                )
+                assertTrue(
                     "Expected NoAction when protected '确认支付' button is visible, got $decision; " +
                         "blocks=${formatBlocks(blocks, paymentBitmap.width, paymentBitmap.height)}; " +
                         "shapes=$shapeMap",
@@ -132,6 +143,11 @@ class OcrPipelineInstrumentedTest {
                     packageName = "com.example.synthetic.inbox"
                 )
                 assertTrue(
+                    "Expected OCR to read normal app navigation text before asserting NoAction; " +
+                        "blocks=${formatBlocks(blocks, unreadBadgeBitmap.width, unreadBadgeBitmap.height)}",
+                    blocks.any { it.text.contains("首页") || it.text.contains("消息") || it.text.contains("我的") }
+                )
+                assertTrue(
                     "Expected NoAction for normal app page with top-right red unread badge '2', got $decision; " +
                         "blocks=${formatBlocks(blocks, unreadBadgeBitmap.width, unreadBadgeBitmap.height)}; " +
                         "shapes=$shapeMap",
@@ -148,11 +164,9 @@ class OcrPipelineInstrumentedTest {
     @Test
     fun evaluateOptionalExternalSamplesIfProvided() = runBlocking {
         val sampleDirPath = InstrumentationRegistry.getArguments().getString("ocrSampleDir")
-        if (sampleDirPath.isNullOrBlank()) {
-            return@runBlocking
-        }
+        assumeTrue("Optional OCR sample evaluation skipped: ocrSampleDir not provided", !sampleDirPath.isNullOrBlank())
 
-        val sampleDir = File(sampleDirPath)
+        val sampleDir = File(sampleDirPath!!)
         val files = sampleDir.listFiles { file ->
             file.isFile && (
                 file.name.endsWith(".jpg", ignoreCase = true) ||
@@ -166,7 +180,7 @@ class OcrPipelineInstrumentedTest {
             Log.i(TAG, emptyMsg)
             println(emptyMsg)
             sendStatusLine(instrumentation, emptyMsg)
-            return@runBlocking
+            assumeTrue(emptyMsg, false)
         }
 
         val recognizer = MlKitChineseOcrRecognizer()

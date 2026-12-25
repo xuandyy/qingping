@@ -4,6 +4,7 @@ import com.qingping.app.engine.rules.ExternalRuleParserAndValidator
 import com.qingping.app.engine.rules.ExternalRuleJsonCodec
 import com.qingping.app.engine.rules.RuleMerger
 import com.qingping.app.model.AppConfig
+import com.qingping.app.model.RuleSource
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -22,11 +23,15 @@ class ScopedRuleTest {
         true, true, true, -1, childCount = 0)
     private val badge = UiNodeSnapshot(1, evidence, "广告", null, "android.widget.TextView", UiRect(100, 1000, 180, 1040),
         false, true, true, -1)
+    private fun match(nodes: List<UiNodeSnapshot> = listOf(target, badge), owner: String = pkg,
+                      scope: String? = activity, actual: String = activity, window: Boolean = true, version: String? = "1.0"): MatchDecision {
+        val cfg = RuleMerger.merge(base, parse().candidateBundle, emptySet()).effectiveConfig
+        return SkipRuleMatcher(cfg).findMatch(owner, actual, nodes, 1080, 2400, true, false,
+            withinSplashWindow = window, scopedLaunchActivity = scope, scopedAppVersion = version)
+    }
     private fun decision(nodes: List<UiNodeSnapshot> = listOf(target, badge), owner: String = pkg,
                          scope: String? = activity, actual: String = activity, window: Boolean = true, version: String? = "1.0"): Boolean {
-        val cfg = RuleMerger.merge(base, parse().candidateBundle, emptySet()).effectiveConfig
-        return (SkipRuleMatcher(cfg).findMatch(owner, actual, nodes, 1080, 2400, true, false,
-            withinSplashWindow = window, scopedLaunchActivity = scope, scopedAppVersion = version) as? MatchDecision.ClickNode)?.scopedRule == true
+        return (match(nodes, owner, scope, actual, window, version) as? MatchDecision.ClickNode)?.scopedRule == true
     }
     @Test fun preservesScopeThroughStorageAndMerge() {
         val bundle = requireNotNull(parse().candidateBundle)
@@ -97,7 +102,9 @@ class ScopedRuleTest {
         assertFalse(decision(listOf(target.copy(text = "跳过登录"), badge)))
         assertFalse(decision(listOf(target.copy(viewId = "$id-other"), badge)))
         assertFalse(decision(listOf(target, badge, target.copy(index = 2))))
-        assertFalse(decision(listOf(target, badge, badge.copy(index = 2, text = "确认支付"))))
+        assertEquals(MatchDecision.None, match(listOf(target, badge, badge.copy(index = 2, text = "确认支付"))))
+        assertEquals(MatchDecision.None, match(listOf(target.copy(text = "跳过登录"), badge)))
+        assertEquals(RuleSource.EXTERNAL, (match() as? MatchDecision.ClickNode)?.ruleSource)
 
         // Optional scope: when versionName and evidenceViewId are omitted, any version & without evidenceViewId matches
         val looseRule = """{"packageName":"$pkg","appName":"Loose","viewIds":["$pkg:id/a1"],"scope":{"activityName":".MainActivity"}}"""
@@ -111,6 +118,7 @@ class ScopedRuleTest {
             scopedAppVersion = "9.9.9"
         ) as? MatchDecision.ClickNode
         assertTrue(looseMatch?.scopedRule == true)
+        assertEquals(RuleSource.EXTERNAL, looseMatch?.ruleSource)
     }
 
     @Test fun checkedInPackImportsExactlyThreeWithoutOverridingBuiltins() {

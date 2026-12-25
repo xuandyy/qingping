@@ -1,6 +1,7 @@
 package com.qingping.app.data
 
 import android.content.Context
+import com.qingping.app.engine.SkipRuleConfig
 import com.qingping.app.engine.rules.ExternalRuleBundle
 import com.qingping.app.engine.rules.ExternalRuleJsonCodec
 import com.qingping.app.engine.rules.ExternalRuleParserAndValidator
@@ -22,7 +23,7 @@ class RuleGovernanceStore internal constructor(private val storageDir: File) {
     private val tempFile: File
         get() = File(storageDir, "$EXTERNAL_RULES_FILE_NAME.tmp")
 
-    fun loadExternalBundle(): ExternalRuleBundle? = synchronized(lock) {
+    fun loadExternalBundle(builtinConfig: SkipRuleConfig? = null): ExternalRuleBundle? = synchronized(lock) {
         val file = targetFile
         if (!file.exists() || !file.isFile) return null
         if (file.length() > ExternalRuleParserAndValidator.MAX_RAW_BYTES) return null
@@ -31,7 +32,7 @@ class RuleGovernanceStore internal constructor(private val storageDir: File) {
         } catch (_: IOException) {
             return null
         }
-        return ExternalRuleJsonCodec.fromStorageJson(raw)
+        return ExternalRuleJsonCodec.fromStorageJson(raw, builtinConfig)
     }
 
     fun saveExternalBundle(bundle: ExternalRuleBundle): Boolean = synchronized(lock) {

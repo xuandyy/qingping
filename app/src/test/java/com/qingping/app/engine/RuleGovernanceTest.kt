@@ -450,4 +450,143 @@ class RuleGovernanceTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun storageReloadAppliesBuiltinExcludedPhrasesConsistentlyForV1AndV2() {
+        val stricterBuiltin = SkipRuleConfig(
+            globalSkipKeywords = listOf("跳过"),
+            excludedSkipPhrases = listOf("跳过专属页"),
+            jumpDialogHints = emptyList(),
+            jumpDialogSafeTargetHints = emptyList(),
+            jumpDialogCancelLabels = emptyList(),
+            defaultSafeBridgePackages = emptySet(),
+            appRulesByPackage = emptyMap()
+        )
+
+        for (schemaVersion in listOf(1, 2)) {
+            val stored = ExternalRuleBundle(
+                schemaVersion = schemaVersion,
+                bundleName = "重读一致性包",
+                bundleVersion = "1.0",
+                importedAtMs = 1_735_000_000_000L,
+                rules = listOf(
+                    AppSkipRule(
+                        packageName = "com.example.reload",
+                        appName = "重读测试",
+                        viewIds = emptySet(),
+                        keywords = listOf("跳过专属页")
+                    )
+                )
+            )
+            val json = ExternalRuleJsonCodec.toJson(stored)
+            // Without builtin excluded phrases it decodes; with stricter builtin baseline it is rejected identically to import preview.
+            assertNotNull(ExternalRuleJsonCodec.fromStorageJson(json))
+            assertNull(ExternalRuleJsonCodec.fromStorageJson(json, stricterBuiltin))
+        }
+    }
+
+    @Test
+    fun matcherCarriesStructuredRuleSourceWithoutGuessingFromLabel() {
+        val builtin = SkipRuleConfig(
+            globalSkipKeywords = listOf("跳过广告"),
+            excludedSkipPhrases = listOf("跳过登录"),
+            jumpDialogHints = emptyList(),
+            jumpDialogSafeTargetHints = emptyList(),
+            jumpDialogCancelLabels = emptyList(),
+            defaultSafeBridgePackages = emptySet(),
+            appRulesByPackage = mapOf(
+                "com.example.app" to AppSkipRule(
+                    packageName = "com.example.app",
+                    appName = "内置应用",
+                    viewIds = setOf("com.example.app:id/builtin_skip")
+                )
+            )
+        )
+        val externalBundle = ExternalRuleBundle(
+            schemaVersion = 2,
+            bundleName = "外部包",
+            bundleVersion = "1.0",
+            importedAtMs = 1_000L,
+            rules = listOf(
+                AppSkipRule(
+                    packageName = "com.example.app",
+                    appName = "外部覆盖",
+                    viewIds = setOf("com.example.app:id/ext_skip"),
+                    keywords = listOf("跳过本页广告")
+                )
+            )
+        )
+
+        val mergedExternal = RuleMerger.merge(builtin, externalBundle, emptySet()).effectiveConfig
+        val matcher = SkipRuleMatcher(mergedExternal)
+
+        // 1. External viewId match -> EXTERNAL
+        val extIdDecision = matcher.findMatch(
+            packageName = "com.example.app",
+            activityName = "com.example.app.SplashActivity",
+            nodes = listOf(
+                UiNodeSnapshot(0, "com.example.app:id/ext_skip", "跳过", null, "android.widget.TextView",
+                    UiRect(850, 100, 1020, 170), true, true, true, -1)
+            ),
+            screenWidth = 1080,
+            screenHeight = 2400,
+            splashSkipEnabled = true,
+            mistapGuardEnabled = false
+        ) as? MatchDecision.ClickNode
+        assertNotNull(extIdDecision)
+        assertEquals(RuleSource.EXTERNAL, extIdDecision?.ruleSource)
+
+        // 2. Same app has enabled external rule, but match comes from built-in global keyword -> BUILTIN
+        val globalDecision = matcher.findMatch(
+            packageName = "com.example.app",
+            activityName = "com.example.app.SplashActivity",
+            nodes = listOf(
+                UiNodeSnapshot(0, "com.example.app:id/other_view", "跳过广告", null, "android.widget.TextView",
+                    UiRect(850, 100, 1020, 170), true, true, true, -1)
+            ),
+            screenWidth = 1080,
+            screenHeight = 2400,
+            splashSkipEnabled = true,
+            mistapGuardEnabled = false
+        ) as? MatchDecision.ClickNode
+        assertNotNull(globalDecision)
+        assertEquals(RuleSource.BUILTIN, globalDecision?.ruleSource)
+
+        // 3. External-only keyword match -> EXTERNAL
+        val extKwDecision = matcher.findMatch(
+            packageName = "com.example.app",
+            activityName = "com.example.app.SplashAdActivity",
+            nodes = listOf(
+                UiNodeSnapshot(0, "com.example.app:id/other_view", "跳过本页广告", null, "android.widget.TextView",
+                    UiRect(850, 100, 1020, 170), true, true, true, -1)
+            ),
+            screenWidth = 1080,
+            screenHeight = 2400,
+            splashSkipEnabled = true,
+            mistapGuardEnabled = false
+        ) as? MatchDecision.ClickNode
+        assertNotNull(extKwDecision)
+        assertEquals(RuleSource.EXTERNAL, extKwDecision?.ruleSource)
+
+        // 4. External rule disabled -> falls back to built-in viewId with BUILTIN source
+        val fallbackConfig = RuleMerger.merge(
+            builtin,
+            externalBundle,
+            setOf(ruleKeyFor(RuleSource.EXTERNAL, "com.example.app"))
+        ).effectiveConfig
+        val builtinDecision = SkipRuleMatcher(fallbackConfig).findMatch(
+            packageName = "com.example.app",
+            activityName = "com.example.app.SplashActivity",
+            nodes = listOf(
+                UiNodeSnapshot(0, "com.example.app:id/builtin_skip", "跳过", null, "android.widget.TextView",
+                    UiRect(850, 100, 1020, 170), true, true, true, -1)
+            ),
+            screenWidth = 1080,
+            screenHeight = 2400,
+            splashSkipEnabled = true,
+            mistapGuardEnabled = false
+        ) as? MatchDecision.ClickNode
+        assertNotNull(builtinDecision)
+        assertEquals(RuleSource.BUILTIN, builtinDecision?.ruleSource)
+    }
 }

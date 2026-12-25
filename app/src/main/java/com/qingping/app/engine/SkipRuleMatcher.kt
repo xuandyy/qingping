@@ -1,6 +1,7 @@
 package com.qingping.app.engine
 
 import com.qingping.app.model.BlockType
+import com.qingping.app.model.RuleSource
 
 sealed interface MatchDecision {
     data class ClickNode(
@@ -10,14 +11,16 @@ sealed interface MatchDecision {
         val ruleLabel: String,
         val semanticOnly: Boolean = false,
         val scopedRule: Boolean = false,
-        val allowGestureEscalationOnNoEffect: Boolean = true
+        val allowGestureEscalationOnNoEffect: Boolean = true,
+        val ruleSource: RuleSource = RuleSource.BUILTIN
     ) : MatchDecision
 
     data class TapNormalized(
         val xRatio: Float,
         val yRatio: Float,
         val blockType: BlockType,
-        val ruleLabel: String
+        val ruleLabel: String,
+        val ruleSource: RuleSource = RuleSource.BUILTIN
     ) : MatchDecision
 
     data object None : MatchDecision
@@ -309,7 +312,8 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
                         candidates = matchedViewIdNodes,
                         screenWidth = screenWidth,
                         screenHeight = screenHeight,
-                        appName = appRule.appName
+                        appName = appRule.appName,
+                        ruleSource = appRule.source
                     )?.let { return it }
                 }
 
@@ -337,7 +341,8 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
                         candidates = matchedKeywordNodes,
                         screenWidth = screenWidth,
                         screenHeight = screenHeight,
-                        appName = appRule.appName
+                        appName = appRule.appName,
+                        ruleSource = appRule.source
                     )?.let { return it }
                 }
             }
@@ -359,7 +364,8 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
                     nodeIndex = clickIdx,
                     bounds = nodes[clickIdx].bounds,
                     blockType = BlockType.SPLASH_SKIP,
-                    ruleLabel = "专属规则 · ${appRule.appName}"
+                    ruleLabel = "专属规则 · ${appRule.appName}",
+                    ruleSource = appRule.source
                 )
             }
         }
@@ -370,6 +376,10 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
             (isSplashActivity || (!hasNormalAppNavigationUi(nodes, screenWidth, screenHeight) && !hasOnboardingOrAgreementSignal(nodes)))
         ) {
             val extraAppKeywords = if (scoped == null) appRule?.keywords.orEmpty() else emptyList()
+            val globalChineseKeywords = rules.globalSkipKeywords
+                .map { SplashTextNormalizer.normalize(it) }
+                .filter { kw -> kw.isNotEmpty() && kw.any { it.code > 127 } }
+                .distinct()
             val chineseKeywords = (extraAppKeywords + rules.globalSkipKeywords)
                 .map { SplashTextNormalizer.normalize(it) }
                 .filter { kw -> kw.isNotEmpty() && kw.any { it.code > 127 } }
@@ -387,11 +397,17 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
                     ) {
                         continue
                     }
+                    val matchedOnlyByExternalKeyword = appRule != null &&
+                        scoped == null &&
+                        appRule.source == RuleSource.EXTERNAL &&
+                        extraAppKeywords.isNotEmpty() &&
+                        matchSkipLabel(node, globalChineseKeywords, screenWidth, screenHeight) == null
                     return MatchDecision.ClickNode(
                         nodeIndex = clickIdx,
                         bounds = target.bounds,
                         blockType = BlockType.SPLASH_SKIP,
-                        ruleLabel = "广告跳过控件"
+                        ruleLabel = "广告跳过控件",
+                        ruleSource = if (matchedOnlyByExternalKeyword) RuleSource.EXTERNAL else RuleSource.BUILTIN
                     )
                 }
             }
@@ -413,7 +429,8 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
                 xRatio = tapPoint.xRatio,
                 yRatio = tapPoint.yRatio,
                 blockType = BlockType.SPLASH_SKIP,
-                ruleLabel = "坐标兜底 · ${appRule.appName}"
+                ruleLabel = "坐标兜底 · ${appRule.appName}",
+                ruleSource = appRule.source
             )
         }
 
@@ -432,7 +449,8 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
         candidates: List<UiNodeSnapshot>,
         screenWidth: Int,
         screenHeight: Int,
-        appName: String
+        appName: String,
+        ruleSource: RuleSource = RuleSource.BUILTIN
     ): MatchDecision.ClickNode? {
         if (candidates.isEmpty()) return null
         val byTargetIndex = LinkedHashMap<Int, ResolvedScopedTarget>()
@@ -482,7 +500,8 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
             blockType = BlockType.SPLASH_SKIP,
             ruleLabel = "限定开屏规则 · $appName",
             semanticOnly = chosen.semanticOnly,
-            scopedRule = true
+            scopedRule = true,
+            ruleSource = ruleSource
         )
     }
 

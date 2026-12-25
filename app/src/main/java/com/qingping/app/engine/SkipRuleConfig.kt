@@ -1,5 +1,6 @@
 package com.qingping.app.engine
 
+import com.qingping.app.model.RuleSource
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -24,7 +25,8 @@ data class AppSkipRule(
     val viewIds: Set<String> = emptySet(),
     val keywords: List<String> = emptyList(),
     val tapPoint: NormalizedTapPoint? = null,
-    val scopedSplash: ScopedSplash? = null
+    val scopedSplash: ScopedSplash? = null,
+    val source: RuleSource = RuleSource.BUILTIN
 )
 
 data class SkipRuleConfig(

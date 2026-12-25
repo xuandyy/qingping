@@ -34,7 +34,8 @@ class QingPingRepository(context: Context, private val db: QingPingDatabaseHelpe
 
     val builtinRuleConfig: SkipRuleConfig = loadBundledRules()
     private val ruleGovernanceStore = RuleGovernanceStore(appContext)
-    private var externalRuleBundle: ExternalRuleBundle? = ruleGovernanceStore.loadExternalBundle()
+    private var externalRuleBundle: ExternalRuleBundle? =
+        ruleGovernanceStore.loadExternalBundle(builtinRuleConfig)
 
     private val _mergedRuleState = MutableStateFlow(
         RuleMerger.merge(builtinRuleConfig, externalRuleBundle, prefs.config.value.disabledRuleKeys)
@@ -207,26 +208,6 @@ class QingPingRepository(context: Context, private val db: QingPingDatabaseHelpe
             ruleSource = RuleSource.BUILTIN
         )
         return reset
-    }
-
-    fun resolveRuleSourceForPackage(
-        packageName: String,
-        scopedRuleMatched: Boolean = false,
-        ruleLabel: String? = null
-    ): RuleSource {
-        val hasEnabledExternal = _mergedRuleState.value.governedRules.any {
-            if (it.packageName != packageName || it.source != RuleSource.EXTERNAL || !it.enabled) {
-                return@any false
-            }
-            val hasScopeConstraint = it.scopedSplash?.hasAnyConstraint == true
-            if (!hasScopeConstraint || scopedRuleMatched) {
-                true
-            } else {
-                !ruleLabel.isNullOrBlank() &&
-                    (ruleLabel.startsWith("限定开屏规则 · ") || ruleLabel.startsWith("专属规则 · "))
-            }
-        }
-        return if (hasEnabledExternal) RuleSource.EXTERNAL else RuleSource.BUILTIN
     }
 
     fun recordBlockAsync(
