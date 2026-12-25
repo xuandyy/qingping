@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import com.qingping.app.engine.SkipRuleConfig
 import com.qingping.app.engine.rules.CustomOcrRule
+import com.qingping.app.engine.rules.mergeOcrRule
 import com.qingping.app.engine.rules.CustomOcrRuleOrigin
 import com.qingping.app.engine.rules.ExternalRuleBundle
 import com.qingping.app.engine.rules.ExternalRuleJsonCodec
@@ -219,7 +220,7 @@ class QingPingRepository(context: Context, private val db: QingPingDatabaseHelpe
         return reset
     }
 
-    fun upsertLocalCustomOcrRule(
+    fun mergeLocalCustomOcrRule(
         packageName: String?,
         appName: String,
         skipKeywords: List<String>,
@@ -287,22 +288,27 @@ class QingPingRepository(context: Context, private val db: QingPingDatabaseHelpe
         return synchronized(ruleLock) {
             val next = localCustomOcrRules.toMutableList()
             val idx = next.indexOfFirst { customOcrRuleKey(it.packageName) == targetScopeKey }
+            val merged = try {
+                mergeOcrRule(next.getOrNull(idx), rule)
+            } catch (e: IllegalArgumentException) {
+                return@synchronized Result.failure(e)
+            }
             if (idx >= 0) {
-                next[idx] = rule
+                next[idx] = merged
             } else {
                 if (next.size >= OcrCustomRuleValidator.MAX_CUSTOM_OCR_RULES) {
                     return@synchronized Result.failure(
                         IllegalStateException("自定义 OCR 规则已达上限（最多 ${OcrCustomRuleValidator.MAX_CUSTOM_OCR_RULES} 条）")
                     )
                 }
-                next.add(rule)
+                next.add(merged)
             }
             if (!ruleGovernanceStore.saveLocalCustomOcrRules(next)) {
                 return@synchronized Result.failure(IllegalStateException("保存自定义规则失败，请稍后重试"))
             }
             localCustomOcrRules = next
             refreshMergedRuleStateLocked()
-            Result.success(rule)
+            Result.success(merged)
         }
     }
 
@@ -313,90 +319,12 @@ class QingPingRepository(context: Context, private val db: QingPingDatabaseHelpe
         isSkipWord: Boolean,
         regionHint: OcrRegionHint = OcrRegionHint.ANY_TOP
     ): Result<Unit> {
-        val pkgResult = OcrCustomRuleValidator.validatePackageName(packageName)
-        if (!pkgResult.valid) {
-            return Result.failure(IllegalArgumentException(pkgResult.errorReason ?: "应用包名校验失败"))
-        }
-        val normalizedPkg = pkgResult.normalized.takeIf { it.isNotEmpty() }
-
-        val wordResult = if (isSkipWord) {
-            OcrCustomRuleValidator.validateSkipKeyword(word, builtinRuleConfig.excludedSkipPhrases)
-        } else {
-            OcrCustomRuleValidator.validateAdEvidenceKeyword(word)
-        }
-        if (!wordResult.valid) {
-            return Result.failure(IllegalArgumentException(wordResult.errorReason ?: "关键词校验失败"))
-        }
-        val normalizedWord = wordResult.normalized
-        val wordKey = normalizedWord.replace(" ", "").lowercase(Locale.ROOT)
-        val targetScopeKey = customOcrRuleKey(normalizedPkg)
-
-        return synchronized(ruleLock) {
-            val next = localCustomOcrRules.toMutableList()
-            val idx = next.indexOfFirst { customOcrRuleKey(it.packageName) == targetScopeKey }
-            val existing = if (idx >= 0) next[idx] else null
-
-            val mergedSkips = existing?.skipKeywords.orEmpty().toMutableList()
-            val mergedEvidence = existing?.adEvidenceKeywords.orEmpty().toMutableList()
-
-            if (isSkipWord) {
-                val alreadyExists = mergedSkips.any { it.replace(" ", "").lowercase(Locale.ROOT) == wordKey }
-                if (!alreadyExists) {
-                    if (mergedSkips.size >= OcrCustomRuleValidator.MAX_SKIP_KEYWORDS_PER_RULE) {
-                        return@synchronized Result.failure(
-                            IllegalArgumentException("该应用最多添加 ${OcrCustomRuleValidator.MAX_SKIP_KEYWORDS_PER_RULE} 个跳过词")
-                        )
-                    }
-                    mergedSkips.add(normalizedWord)
-                }
-            } else {
-                val alreadyExists = mergedEvidence.any { it.replace(" ", "").lowercase(Locale.ROOT) == wordKey }
-                if (!alreadyExists) {
-                    if (mergedEvidence.size >= OcrCustomRuleValidator.MAX_EVIDENCE_KEYWORDS_PER_RULE) {
-                        return@synchronized Result.failure(
-                            IllegalArgumentException("该应用最多添加 ${OcrCustomRuleValidator.MAX_EVIDENCE_KEYWORDS_PER_RULE} 个广告特征词")
-                        )
-                    }
-                    mergedEvidence.add(normalizedWord)
-                }
-            }
-
-            val resolvedRegion = when {
-                existing == null -> regionHint
-                !isSkipWord -> existing.regionHint
-                existing.skipKeywords.isEmpty() -> regionHint
-                regionHint != OcrRegionHint.ANY_TOP -> regionHint
-                else -> existing.regionHint
-            }
-            val resolvedAppName = appName.trim().take(64).ifEmpty { existing?.appName.orEmpty() }
-            val updatedRule = CustomOcrRule(
-                packageName = normalizedPkg,
-                appName = resolvedAppName,
-                skipKeywords = mergedSkips,
-                adEvidenceKeywords = mergedEvidence,
-                regionHint = resolvedRegion,
-                enabled = true,
-                origin = CustomOcrRuleOrigin.LOCAL
-            )
-
-            if (idx >= 0) {
-                next[idx] = updatedRule
-            } else {
-                if (next.size >= OcrCustomRuleValidator.MAX_CUSTOM_OCR_RULES) {
-                    return@synchronized Result.failure(
-                        IllegalStateException("自定义 OCR 规则已达上限（最多 ${OcrCustomRuleValidator.MAX_CUSTOM_OCR_RULES} 条）")
-                    )
-                }
-                next.add(updatedRule)
-            }
-
-            if (!ruleGovernanceStore.saveLocalCustomOcrRules(next)) {
-                return@synchronized Result.failure(IllegalStateException("保存自定义规则失败，请稍后重试"))
-            }
-            localCustomOcrRules = next
-            refreshMergedRuleStateLocked()
-            Result.success(Unit)
-        }
+        return mergeLocalCustomOcrRule(
+            packageName, appName,
+            if (isSkipWord) listOf(word) else emptyList(),
+            if (isSkipWord) emptyList() else listOf(word),
+            regionHint
+        ).map { }
     }
 
     fun removeCustomOcrWord(
@@ -458,27 +386,9 @@ class QingPingRepository(context: Context, private val db: QingPingDatabaseHelpe
             val extNodes = externalRuleBundle?.rules.orEmpty()
             val byScope = LinkedHashMap<String, CustomOcrRule>()
             for (rule in localCustomOcrRules + externalRuleBundle?.ocrRules.orEmpty()) {
-                val sanitized = OcrCustomRuleValidator.sanitizeRule(
-                    rule = rule,
-                    extraExcluded = builtinRuleConfig.excludedSkipPhrases
-                ) ?: continue
-                val key = customOcrRuleKey(sanitized.packageName)
-                val existing = byScope[key]
-                if (existing == null) {
-                    byScope[key] = sanitized
-                } else {
-                    val mergedSkips = (existing.skipKeywords + sanitized.skipKeywords)
-                        .distinctBy { it.replace(" ", "").lowercase(Locale.ROOT) }
-                        .take(OcrCustomRuleValidator.MAX_SKIP_KEYWORDS_PER_RULE)
-                    val mergedEvidence = (existing.adEvidenceKeywords + sanitized.adEvidenceKeywords)
-                        .distinctBy { it.replace(" ", "").lowercase(Locale.ROOT) }
-                        .take(OcrCustomRuleValidator.MAX_EVIDENCE_KEYWORDS_PER_RULE)
-                    byScope[key] = existing.copy(
-                        appName = existing.appName.ifBlank { sanitized.appName },
-                        skipKeywords = mergedSkips,
-                        adEvidenceKeywords = mergedEvidence
-                    )
-                }
+                require(rule.enabled) { "v2 规则包无法保留已停用 OCR 规则的状态" }
+                val key = customOcrRuleKey(rule.packageName)
+                byScope[key] = mergeOcrRule(byScope[key], rule)
             }
             extNodes to byScope.values.toList()
         }
@@ -487,7 +397,12 @@ class QingPingRepository(context: Context, private val db: QingPingDatabaseHelpe
             bundleVersion = "1.0",
             nodeRules = nodeRules,
             ocrRules = combinedOcrRules
-        )
+        ).also { json ->
+            val preview = ExternalRuleParserAndValidator.parseAndValidate(json, builtinRuleConfig)
+            require(preview.rejectedEntries.isEmpty() && preview.candidateBundle?.let {
+                it.rules.size == nodeRules.size && it.ocrRules.size == combinedOcrRules.size
+            } == true) { "当前规则超出可导入范围，请精简后再导出" }
+        }
     }
 
     fun recordBlockAsync(

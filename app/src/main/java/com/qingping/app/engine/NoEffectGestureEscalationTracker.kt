@@ -20,9 +20,7 @@ class NoEffectGestureEscalationTracker(
         val windowId: Int?,
         val actedBounds: UiRect?,
         val recordedAtMs: Long,
-        var gestureUsed: Boolean,
-        var gestureExhausted: Boolean,
-        var lastActionMs: Long
+        var gestureUsed: Boolean
     )
 
     private val entries = ArrayList<EscalationEntry>()
@@ -32,31 +30,16 @@ class NoEffectGestureEscalationTracker(
         packageName: String,
         windowId: Int?,
         actedBounds: UiRect?,
-        nowMs: Long
-    ) {
+        nowMs: Long,
+        screenWidth: Int,
+        screenHeight: Int
+    ): Boolean {
         pruneExpired(nowMs)
-        val existingIdx = entries.indexOfLast { entry ->
-            entry.packageName == packageName &&
-                (entry.windowId == null || windowId == null || entry.windowId == windowId) &&
-                (entry.actedBounds == null || actedBounds == null ||
-                    entry.actedBounds == actedBounds ||
-                    ActionOutcomeVerifier.isNearBounds(entry.actedBounds, actedBounds, 0, 0))
-        }
-        val updated = EscalationEntry(
-            packageName = packageName,
-            windowId = windowId ?: existingIdx.takeIf { it >= 0 }?.let { entries[it].windowId },
-            actedBounds = actedBounds ?: existingIdx.takeIf { it >= 0 }?.let { entries[it].actedBounds },
-            recordedAtMs = nowMs,
-            gestureUsed = false,
-            gestureExhausted = false,
-            lastActionMs = nowMs
-        )
-        if (existingIdx >= 0) {
-            entries[existingIdx] = updated
-        } else {
-            entries.add(updated)
-            trimToMaxSize()
-        }
+        // Delayed duplicate callbacks must not reset a used/exhausted entry or extend its TTL.
+        if (findMatchingEntry(packageName, windowId, actedBounds, screenWidth, screenHeight) != null) return false
+        entries.add(EscalationEntry(packageName, windowId, actedBounds, nowMs, false))
+        trimToMaxSize()
+        return true
     }
 
     @Synchronized
@@ -71,7 +54,6 @@ class NoEffectGestureEscalationTracker(
         pruneExpired(nowMs)
         val entry = findMatchingEntry(packageName, windowId, actedBounds, screenWidth, screenHeight) ?: return
         entry.gestureUsed = true
-        entry.lastActionMs = nowMs
     }
 
     @Synchronized
@@ -87,8 +69,6 @@ class NoEffectGestureEscalationTracker(
         val existing = findMatchingEntry(packageName, windowId, actedBounds, screenWidth, screenHeight)
         if (existing != null) {
             existing.gestureUsed = true
-            existing.gestureExhausted = true
-            existing.lastActionMs = nowMs
         } else {
             entries.add(
                 EscalationEntry(
@@ -96,9 +76,7 @@ class NoEffectGestureEscalationTracker(
                     windowId = windowId,
                     actedBounds = actedBounds,
                     recordedAtMs = nowMs,
-                    gestureUsed = true,
-                    gestureExhausted = true,
-                    lastActionMs = nowMs
+                    gestureUsed = true
                 )
             )
             trimToMaxSize()
@@ -117,11 +95,8 @@ class NoEffectGestureEscalationTracker(
         pruneExpired(nowMs)
         val entry = findMatchingEntry(packageName, windowId, candidateBounds, screenWidth, screenHeight)
             ?: return NoEffectEscalationDirective.NORMAL
-        return when {
-            entry.gestureExhausted -> NoEffectEscalationDirective.EXHAUSTED
-            !entry.gestureUsed -> NoEffectEscalationDirective.ESCALATE_TO_GESTURE
-            else -> NoEffectEscalationDirective.EXHAUSTED
-        }
+        return if (entry.gestureUsed) NoEffectEscalationDirective.EXHAUSTED
+        else NoEffectEscalationDirective.ESCALATE_TO_GESTURE
     }
 
     @Synchronized

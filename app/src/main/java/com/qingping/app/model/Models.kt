@@ -18,9 +18,12 @@ enum class BlockType(val dbValue: String, val displayName: String) {
     }
 }
 
-enum class RuleSource(val displayName: String) {
-    BUILTIN("内置规则"),
-    EXTERNAL("外部规则");
+enum class RuleSource(val displayName: String, private val mask: Int) {
+    BUILTIN("内置规则", 1), LOCAL("本地规则", 2), EXTERNAL("外部规则", 4),
+    BUILTIN_LOCAL("内置＋本地", 3), BUILTIN_EXTERNAL("内置＋外部", 5),
+    LOCAL_EXTERNAL("本地＋外部", 6), BUILTIN_LOCAL_EXTERNAL("内置＋本地＋外部", 7);
+
+    fun with(other: RuleSource): RuleSource = entries.first { it.mask == (mask or other.mask) }
 
     companion object {
         fun fromStorage(raw: String?): RuleSource =

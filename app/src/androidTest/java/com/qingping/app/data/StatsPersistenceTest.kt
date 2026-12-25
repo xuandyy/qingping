@@ -16,6 +16,41 @@ import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class StatsPersistenceTest {
+    @Test fun ocrEditsAndExportRoundTripWithoutMovingAnExistingTarget() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val dir = java.io.File(base.cacheDir, "rule-test-${UUID.randomUUID()}").apply { mkdirs() }
+        val ctx = object : android.content.ContextWrapper(base) {
+            override fun getApplicationContext(): android.content.Context = this
+            override fun getFilesDir(): java.io.File = dir
+        }
+        val dbName = "rule-test-${UUID.randomUUID()}.db"
+        val db = QingPingDatabaseHelper(base, dbName)
+        val repo = QingPingRepository(ctx, db)
+        val pkg = "com.example.fixture"
+        val top = com.qingping.app.engine.rules.OcrRegionHint.TOP_RIGHT
+        val bottom = com.qingping.app.engine.rules.OcrRegionHint.BOTTOM_RIGHT
+        try {
+            assertTrue(runCatching { repo.exportOcrAndExternalRulePackJson() }.isFailure)
+            assertTrue(repo.mergeLocalCustomOcrRule(pkg, "fixture", listOf("直接进入"), emptyList(), top).isSuccess)
+            assertTrue(repo.addCustomOcrWord(pkg, "fixture", "关闭开屏", true, bottom).isFailure)
+            assertTrue(repo.addCustomOcrWord(pkg, "fixture", "独家冠名", false, bottom).isSuccess)
+            val packed = repo.exportOcrAndExternalRulePackJson()
+            val roundTrip = requireNotNull(repo.previewExternalRuleImport(packed).candidateBundle)
+            val rule = roundTrip.ocrRules.single()
+            assertEquals(top, rule.regionHint)
+            assertEquals(listOf("直接进入"), rule.skipKeywords)
+            assertEquals(listOf("独家冠名"), rule.adEvidenceKeywords)
+            assertTrue(RuleGovernanceStore(ctx).saveExternalBundle(roundTrip.copy(ocrRules = listOf(rule.copy(regionHint = bottom)))))
+            val reopened = QingPingRepository(ctx, db)
+            assertTrue(runCatching { reopened.exportOcrAndExternalRulePackJson() }.isFailure)
+            assertEquals(top, reopened.mergedRuleState.value.localCustomOcrRules.single().regionHint)
+        } finally {
+            db.close()
+            base.deleteDatabase(dbName)
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun clearingOneAppOrAllStatsInvalidatesNotificationCounts() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "stats-clear-test-${UUID.randomUUID()}.db"

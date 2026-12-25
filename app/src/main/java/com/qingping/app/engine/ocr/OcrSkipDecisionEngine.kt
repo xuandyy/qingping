@@ -1,6 +1,8 @@
 package com.qingping.app.engine.ocr
 
 import com.qingping.app.engine.rules.CustomOcrRule
+import com.qingping.app.engine.rules.CustomOcrRuleOrigin
+import com.qingping.app.model.RuleSource
 import com.qingping.app.engine.rules.ExternalRuleParserAndValidator
 import com.qingping.app.engine.rules.OcrCustomRuleValidator
 import com.qingping.app.engine.rules.OcrRegionHint
@@ -34,7 +36,8 @@ class OcrSkipDecisionEngine {
     private data class ResolvedCandidate(
         val candidate: SkipCandidate,
         val constituentBlockIds: Set<Int>,
-        val matchedRegionHint: OcrRegionHint? = null
+        val matchedRegionHint: OcrRegionHint? = null,
+        val source: RuleSource = RuleSource.BUILTIN
     )
 
     private data class Classification(
@@ -337,6 +340,7 @@ class OcrSkipDecisionEngine {
             context = context,
             normalizedBlocks = normalizedBlocks,
             resolved = resolvedCandidates.first(),
+            applicableCustomRules = applicableCustomRules,
             customEvidenceKeywordsLower = customEvidenceKeywordsLower
         )
         if (builtinDecision is OcrMatchDecision.TapTarget) {
@@ -366,6 +370,7 @@ class OcrSkipDecisionEngine {
         context: OcrScreenContext,
         normalizedBlocks: List<NormalizedBlock>,
         resolved: ResolvedCandidate,
+        applicableCustomRules: List<CustomOcrRule>,
         customEvidenceKeywordsLower: Set<String>
     ): OcrMatchDecision {
         val candidate = resolved.candidate
@@ -399,13 +404,14 @@ class OcrSkipDecisionEngine {
             screenWidth = context.screenWidth,
             screenHeight = context.screenHeight
         )
-        val hasCustomAdEvidence = findCustomAdEvidenceBlockIds(
+        val customEvidenceIds = findCustomAdEvidenceBlockIds(
             normalizedBlocks = normalizedBlocks,
             excludedBlockIds = resolved.constituentBlockIds,
             screenWidth = context.screenWidth,
             screenHeight = context.screenHeight,
             customEvidenceKeywordsLower = customEvidenceKeywordsLower
-        ).isNotEmpty()
+        )
+        val hasCustomAdEvidence = customEvidenceIds.isNotEmpty()
         val ocrDisclosureSignals = if (hasCustomAdEvidence) {
             rawOcrDisclosureSignals.copy(hasExplicitBadgeOrHeader = true)
         } else {
@@ -700,7 +706,8 @@ class OcrSkipDecisionEngine {
             tapY = tapY,
             matchedBlockId = candidate.id,
             ruleLabel = ruleLabel,
-            evidenceTags = evidenceTags
+            evidenceTags = evidenceTags,
+            ruleSource = matchedSource(resolved.source, applicableCustomRules, normalizedBlocks, customEvidenceIds)
         )
     }
 
@@ -749,13 +756,14 @@ class OcrSkipDecisionEngine {
             screenWidth = context.screenWidth,
             screenHeight = context.screenHeight
         )
-        val hasCustomAdEvidence = findCustomAdEvidenceBlockIds(
+        val customEvidenceIds = findCustomAdEvidenceBlockIds(
             normalizedBlocks = normalizedBlocks,
             excludedBlockIds = resolved.constituentBlockIds,
             screenWidth = context.screenWidth,
             screenHeight = context.screenHeight,
             customEvidenceKeywordsLower = customEvidenceKeywordsLower
-        ).isNotEmpty()
+        )
+        val hasCustomAdEvidence = customEvidenceIds.isNotEmpty()
         val hasBottomPromoCta = hasBottomSplashPromoCta(
             normalizedBlocks = normalizedBlocks,
             excludedBlockIds = resolved.constituentBlockIds,
@@ -803,8 +811,28 @@ class OcrSkipDecisionEngine {
             tapY = tapY,
             matchedBlockId = candidate.id,
             ruleLabel = "OCR:自定义跳过",
-            evidenceTags = evidenceTags
+            evidenceTags = evidenceTags,
+            ruleSource = matchedSource(
+                if (ocrDisclosureSignals.hasAnyDisclosure || context.hasAccessibilityAdEvidence ||
+                    context.isAdActivity || isDedicatedSplash || hasBottomPromoCta) resolved.source.with(RuleSource.BUILTIN)
+                else resolved.source,
+                applicableCustomRules, normalizedBlocks, customEvidenceIds
+            )
         )
+    }
+
+    private fun CustomOcrRule.source() =
+        if (origin == CustomOcrRuleOrigin.EXTERNAL) RuleSource.EXTERNAL else RuleSource.LOCAL
+
+    private fun matchedSource(
+        primary: RuleSource, rules: List<CustomOcrRule>, blocks: List<NormalizedBlock>, evidenceIds: Set<Int>
+    ): RuleSource {
+        if (evidenceIds.isEmpty()) return primary
+        val words = blocks.filter { it.block.id in evidenceIds }.map { it.compact.lowercase(Locale.ROOT) }
+        return rules.fold(primary) { source, rule ->
+            if (rule.adEvidenceKeywords.any { kw -> words.any { kw.replace(" ", "").lowercase(Locale.ROOT) in it } })
+                source.with(rule.source()) else source
+        }
     }
 
     private fun applicableCustomRules(
@@ -847,12 +875,12 @@ class OcrSkipDecisionEngine {
         if (screenWidth < MIN_SCREEN_WIDTH || screenHeight < MIN_SCREEN_HEIGHT || normalizedBlocks.isEmpty()) {
             return emptyList()
         }
-        val skipEntries = ArrayList<Pair<String, OcrRegionHint>>()
+        val skipEntries = ArrayList<Triple<String, OcrRegionHint, RuleSource>>()
         for (rule in customRules) {
             for (kw in rule.skipKeywords) {
                 val compactLower = kw.replace(" ", "").lowercase(Locale.ROOT)
                 if (compactLower.isNotEmpty()) {
-                    skipEntries.add(compactLower to rule.regionHint)
+                    skipEntries.add(Triple(compactLower, rule.regionHint, rule.source()))
                 }
             }
         }
@@ -878,9 +906,10 @@ class OcrSkipDecisionEngine {
             val coreLower = stripped.coreCompactLower
             if (coreLower.isEmpty()) continue
 
-            val matchedRegion = skipEntries.firstOrNull { (kwLower, hint) ->
+            val matched = skipEntries.firstOrNull { (kwLower, hint) ->
                 kwLower == coreLower && isInCustomRegion(bounds, screenWidth, screenHeight, hint)
-            }?.second ?: continue
+            } ?: continue
+            val matchedRegion = matched.second
 
             var finalBounds = bounds
             var hasCountdown = stripped.hadCountdown
@@ -936,7 +965,8 @@ class OcrSkipDecisionEngine {
                         hasCountdown = hasCountdown
                     ),
                     constituentBlockIds = constituentIds,
-                    matchedRegionHint = matchedRegion
+                    matchedRegionHint = matchedRegion,
+                    source = matched.third
                 )
             )
         }

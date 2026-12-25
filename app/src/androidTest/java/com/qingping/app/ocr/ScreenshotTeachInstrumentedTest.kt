@@ -26,6 +26,26 @@ import java.util.Locale
 @RunWith(AndroidJUnit4::class)
 class ScreenshotTeachInstrumentedTest {
 
+    @Test fun realUriBoundsProbeReturnsScaledRenderableImages() = runBlocking {
+        val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        val fixture = java.io.File.createTempFile("teach-fixture", ".png", context.cacheDir)
+        try {
+            val input = Bitmap.createBitmap(360, 640, Bitmap.Config.ARGB_8888)
+            input.eraseColor(Color.CYAN)
+            fixture.outputStream().use { check(input.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            input.recycle()
+            val uri = android.net.Uri.fromFile(fixture)
+            val first = requireNotNull(ScreenshotTeachAnalyzer.decodeScreenshotInMemory(context, uri))
+            val second = requireNotNull(ScreenshotTeachAnalyzer.decodeScreenshotInMemory(context, uri, 320))
+            assertEquals(320, second.height)
+            assertEquals(Color.CYAN, first.getPixel(100, 100))
+            val frame = Bitmap.createBitmap(360, 640, Bitmap.Config.ARGB_8888)
+            Canvas(frame).drawBitmap(first, 0f, 0f, null)
+            assertEquals(Color.CYAN, frame.getPixel(100, 100))
+        } finally { fixture.delete() }
+        Unit
+    }
+
     @Test
     fun missedSplashAdWithCustomSkipAndEvidenceWorksEndToEndWithRealMlKit() = runBlocking {
         val pillRect = RectF(785f, 126f, 1020f, 198f)

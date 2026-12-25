@@ -847,6 +847,20 @@ class QingPingEngineTest {
         )
     }
 
+    @Test fun lateAccessibilityCallbackCannotRearmOrExtendAnExhaustedGesture() {
+        val tracker = NoEffectGestureEscalationTracker(ttlMs = 1000)
+        val first = UiRect(600, 50, 650, 100)
+        val shifted = UiRect(665, 55, 715, 105)
+        val pkg = "fixture.sample"
+        assertTrue(tracker.recordAccessibilityNoEffect(pkg, 1, first, 10, 1080, 2400))
+        tracker.markGestureAttempted(pkg, 1, first, 1080, 2400, 20)
+        tracker.recordGestureNoEffect(pkg, 1, first, 1080, 2400, 30)
+        assertFalse(tracker.recordAccessibilityNoEffect(pkg, 1, shifted, 800, 1080, 2400))
+        assertEquals(NoEffectEscalationDirective.EXHAUSTED, tracker.evaluate(pkg, 1, shifted, 1080, 2400, 805))
+        assertEquals(NoEffectEscalationDirective.NORMAL, tracker.evaluate(pkg, 2, shifted, 1080, 2400, 805))
+        assertEquals(NoEffectEscalationDirective.NORMAL, tracker.evaluate(pkg, 1, shifted, 1080, 2400, 1100))
+    }
+
     @Test
     fun noEffectGestureEscalationTrackerLifecycleTtlBoundsAndClearPackage() {
         val tracker = NoEffectGestureEscalationTracker()
@@ -863,7 +877,7 @@ class QingPingEngineTest {
         )
 
         // After recordAccessibilityNoEffect -> ESCALATE_TO_GESTURE for same/near bounds, NORMAL for far bounds or other package
-        tracker.recordAccessibilityNoEffect(pkgA, windowId = 1, actedBounds = skipBounds, nowMs = 1_000L)
+        tracker.recordAccessibilityNoEffect(pkgA, windowId = 1, actedBounds = skipBounds, nowMs = 1_000L, screenWidth = 1080, screenHeight = 2400)
         assertEquals(
             NoEffectEscalationDirective.ESCALATE_TO_GESTURE,
             tracker.evaluate(pkgA, windowId = 1, candidateBounds = skipBounds, screenWidth = 1080, screenHeight = 2400, nowMs = 1_500L)
@@ -889,7 +903,7 @@ class QingPingEngineTest {
         )
 
         // After recordGestureNoEffect -> EXHAUSTED
-        tracker.recordAccessibilityNoEffect(pkgB, windowId = 2, actedBounds = skipBounds, nowMs = 2_000L)
+        tracker.recordAccessibilityNoEffect(pkgB, windowId = 2, actedBounds = skipBounds, nowMs = 2_000L, screenWidth = 1080, screenHeight = 2400)
         assertEquals(
             NoEffectEscalationDirective.ESCALATE_TO_GESTURE,
             tracker.evaluate(pkgB, windowId = 2, candidateBounds = skipBounds, screenWidth = 1080, screenHeight = 2400, nowMs = 2_100L)

@@ -21,6 +21,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import com.qingping.app.model.RuleSource
+import com.qingping.app.engine.rules.mergeOcrRule
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
@@ -37,6 +40,48 @@ class OcrCustomRuleAndDiagnosisTest {
         defaultSafeBridgePackages = emptySet(),
         appRulesByPackage = emptyMap()
     )
+
+    @Test fun mergeKeepsRegionsAndNeverSilentlyDropsWords() {
+        val top = CustomOcrRule("com.example.test", skipKeywords = listOf("直接进入"), regionHint = OcrRegionHint.TOP_RIGHT)
+        val bottom = top.copy(regionHint = OcrRegionHint.BOTTOM_RIGHT)
+        assertThrows(IllegalArgumentException::class.java) { mergeOcrRule(top, bottom) }
+        assertThrows(IllegalArgumentException::class.java) { mergeOcrRule(top, top.copy(regionHint = OcrRegionHint.ANY_TOP)) }
+        assertEquals(top, mergeOcrRule(top, top))
+        val evidence = bottom.copy(skipKeywords = emptyList(), adEvidenceKeywords = listOf("品牌赞助"))
+        assertEquals(top.regionHint, mergeOcrRule(top, evidence).regionHint)
+        assertEquals(top.regionHint, mergeOcrRule(evidence, top).regionHint)
+        assertThrows(IllegalArgumentException::class.java) {
+            mergeOcrRule(top, top.copy(skipKeywords = (1..10).map { "跳过项$it" }))
+        }
+    }
+
+    @Test fun emptyOrLossyExportIsRefused() {
+        assertThrows(IllegalArgumentException::class.java) {
+            ExternalRuleJsonCodec.exportV2PackJson("test", "1", emptyList(), emptyList())
+        }
+        val unsafe = CustomOcrRule("com.example.test", skipKeywords = listOf("直接进入", "支付"))
+        assertThrows(IllegalArgumentException::class.java) {
+            ExternalRuleJsonCodec.exportV2PackJson("test", "1", emptyList(), listOf(unsafe))
+        }
+    }
+
+    @Test fun provenanceReflectsTheMatchingRuleAndEvidenceNotInstalledRules() {
+        val custom = CustomOcrRule("com.example.custom", skipKeywords = listOf("直接进入"), regionHint = OcrRegionHint.BOTTOM_RIGHT)
+        val evidence = custom.copy(skipKeywords = emptyList(), adEvidenceKeywords = listOf("独家冠名"))
+        val unrelated = evidence.copy(adEvidenceKeywords = listOf("星空之旅"), origin = CustomOcrRuleOrigin.EXTERNAL)
+        fun source(vararg rules: CustomOcrRule): RuleSource {
+            val ctx = OcrScreenContext("com.example.custom", null, 1080, 2400, listOf(
+                OcrTextBlock(1, "3s 直接进入", OcrRect(820, 2060, 1020, 2140)),
+                OcrTextBlock(2, "独家冠名呈现", OcrRect(120, 1980, 420, 2040))
+            ), customOcrRules = rules.toList())
+            return (engine.evaluate(ctx) as OcrMatchDecision.TapTarget).ruleSource
+        }
+        assertEquals(RuleSource.LOCAL, source(custom, evidence, unrelated))
+        assertEquals(RuleSource.EXTERNAL, source(custom.copy(origin = CustomOcrRuleOrigin.EXTERNAL),
+            evidence.copy(origin = CustomOcrRuleOrigin.EXTERNAL)))
+        assertEquals(RuleSource.LOCAL_EXTERNAL, source(custom, evidence.copy(origin = CustomOcrRuleOrigin.EXTERNAL)))
+        for (value in RuleSource.entries) assertEquals(value, RuleSource.fromStorage(value.name))
+    }
 
     @Test
     fun validatorEnforcesHardcodedGuardrails() {

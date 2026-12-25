@@ -1130,17 +1130,21 @@ class QingPingAccessibilityService : AccessibilityService() {
             ) {
                 val (screenW, screenH) = getRealScreenSize()
                 if (snapshot.usedAccessibilityClick) {
-                    noEffectEscalationTracker.recordAccessibilityNoEffect(
+                    val firstNoEffect = noEffectEscalationTracker.recordAccessibilityNoEffect(
+                        screenWidth = screenW,
+                        screenHeight = screenH,
                         packageName = snapshot.sourcePackage,
                         windowId = snapshot.windowId,
                         actedBounds = snapshot.actedBounds,
                         nowMs = SystemClock.elapsedRealtime()
                     )
-                    if (snapshot.sourcePackage == lastTrackedPackage && isScreenInteractive()) {
+                    if (firstNoEffect && snapshot.sourcePackage == lastTrackedPackage && isScreenInteractive()) {
                         mainHandler.removeCallbacks(trailingScanRunnable)
                         mainHandler.postDelayed(trailingScanRunnable, 120L)
                     }
                 } else {
+                    // Terminal for this Layer 1 candidate. A future real window event may independently
+                    // reach guarded OCR; do not generate another input/scan on a silent screen.
                     noEffectEscalationTracker.recordGestureNoEffect(
                         packageName = snapshot.sourcePackage,
                         windowId = snapshot.windowId,
@@ -1501,7 +1505,7 @@ class QingPingAccessibilityService : AccessibilityService() {
             windowId = rootWindowId,
             blockType = BlockType.OCR_SPLASH_SKIP,
             ruleLabel = decision.ruleLabel,
-            ruleSource = RuleSource.BUILTIN,
+            ruleSource = decision.ruleSource,
             actedBounds = makeTapBounds(decision.tapX, decision.tapY, screenW, screenH),
             wasOcr = true,
             actionElapsedMs = now

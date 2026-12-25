@@ -152,6 +152,7 @@ fun RuleGovernanceSheet(
     val combinedOcrRules = remember(ruleState.localCustomOcrRules, ruleState.externalOcrRules) {
         ruleState.localCustomOcrRules + ruleState.externalOcrRules
     }
+    val canExportRules = ruleState.externalCount > 0 || combinedOcrRules.isNotEmpty()
     val hasExternalAny = ruleState.externalCount > 0 || ruleState.externalOcrRules.isNotEmpty()
 
     ModalBottomSheet(
@@ -464,7 +465,7 @@ fun RuleGovernanceSheet(
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(colors.subtleBlock)
                                 .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
-                                .clickable {
+                                .clickable(enabled = canExportRules) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onRequestExportRulePack()
                                 }
@@ -473,7 +474,7 @@ fun RuleGovernanceSheet(
                         ) {
                             Text(
                                 text = "导出规则包",
-                                color = colors.inkPrimary,
+                                color = if (canExportRules) colors.inkPrimary else colors.inkTertiary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1

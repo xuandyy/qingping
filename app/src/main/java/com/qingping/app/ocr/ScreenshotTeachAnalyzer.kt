@@ -56,9 +56,9 @@ object ScreenshotTeachAnalyzer {
             inJustDecodeBounds = true
         }
         try {
-            resolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, boundsOptions)
-            } ?: return@withContext null
+            val stream = resolver.openInputStream(uri) ?: return@withContext null
+            // With inJustDecodeBounds Android sets outWidth/outHeight and intentionally returns null.
+            stream.use { BitmapFactory.decodeStream(it, null, boundsOptions) }
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {
@@ -196,7 +196,7 @@ object ScreenshotTeachAnalyzer {
         candidateRule: CustomOcrRule?
     ): OcrDiagnosis = withContext(Dispatchers.Default) {
         val mergedRules = if (candidateRule != null) {
-            existingRules + candidateRule
+            listOf(candidateRule) + existingRules
         } else {
             existingRules
         }

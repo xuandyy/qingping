@@ -77,6 +77,25 @@ data class CustomOcrRule(
         get() = packageName.isNullOrBlank() || packageName.trim() == GLOBAL_SCOPE_KEY
 }
 
+/** v2 stores one skip region per scope. Never move existing targets or truncate words when merging. */
+fun mergeOcrRule(existing: CustomOcrRule?, incoming: CustomOcrRule): CustomOcrRule {
+    require(existing == null || existing.scopeKey == incoming.scopeKey)
+    require(existing == null || existing.skipKeywords.isEmpty() || incoming.skipKeywords.isEmpty() ||
+        existing.regionHint == incoming.regionHint) {
+        "已有跳过词位于${existing?.regionHint?.displayLabel}，不能与${incoming.regionHint.displayLabel}合并；原规则未改变"
+    }
+    fun mergeWords(a: List<String>, b: List<String>, max: Int): List<String> =
+        (a + b).distinctBy { it.trim().replace(" ", "").lowercase(Locale.ROOT) }.also {
+            require(it.size <= max) { "合并后的词条超过单条规则上限（$max），请先精简词条" }
+        }
+    return incoming.copy(
+        appName = incoming.appName.ifBlank { existing?.appName.orEmpty() },
+        regionHint = if (existing != null && existing.skipKeywords.isNotEmpty()) existing.regionHint else incoming.regionHint,
+        skipKeywords = mergeWords(existing?.skipKeywords.orEmpty(), incoming.skipKeywords, OcrCustomRuleValidator.MAX_SKIP_KEYWORDS_PER_RULE),
+        adEvidenceKeywords = mergeWords(existing?.adEvidenceKeywords.orEmpty(), incoming.adEvidenceKeywords, OcrCustomRuleValidator.MAX_EVIDENCE_KEYWORDS_PER_RULE)
+    )
+}
+
 object OcrCustomRuleValidator {
 
     const val MAX_CUSTOM_OCR_RULES = 200

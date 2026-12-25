@@ -13,8 +13,6 @@ import com.qingping.app.engine.SkipRuleConfig
 import com.qingping.app.engine.rules.MergedRuleState
 import com.qingping.app.engine.rules.OcrRegionHint
 import com.qingping.app.engine.rules.RuleImportPreview
-import com.qingping.app.engine.rules.customOcrRuleKey
-import java.util.Locale
 import com.qingping.app.model.AppBlockStat
 import com.qingping.app.model.AppConfig
 import com.qingping.app.model.BlockEvent
@@ -562,29 +560,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         adEvidenceKeywords: List<String>,
         regionHint: OcrRegionHint
     ): String? {
-        val targetScopeKey = customOcrRuleKey(packageName)
-        val existing = repo.mergedRuleState.value.localCustomOcrRules
-            .firstOrNull { it.scopeKey == targetScopeKey }
-
-        val mergedSkips = (existing?.skipKeywords.orEmpty() + skipKeywords)
-            .distinctBy { it.trim().replace(" ", "").lowercase(Locale.ROOT) }
-        val mergedEvidence = (existing?.adEvidenceKeywords.orEmpty() + adEvidenceKeywords)
-            .distinctBy { it.trim().replace(" ", "").lowercase(Locale.ROOT) }
-        val resolvedRegion = when {
-            skipKeywords.isNotEmpty() -> regionHint
-            existing != null -> existing.regionHint
-            else -> regionHint
-        }
-        val resolvedAppName = appName.trim().ifEmpty {
-            existing?.appName?.ifBlank { null } ?: appResolver.resolveAppName(packageName)
-        }
-
-        val result = repo.upsertLocalCustomOcrRule(
-            packageName = packageName,
-            appName = resolvedAppName,
-            skipKeywords = mergedSkips,
-            adEvidenceKeywords = mergedEvidence,
-            regionHint = resolvedRegion
+        val resolvedAppName = appName.trim().ifEmpty { appResolver.resolveAppName(packageName) }
+        val result = repo.mergeLocalCustomOcrRule(
+            packageName, resolvedAppName, skipKeywords, adEvidenceKeywords, regionHint
         )
         return result.fold(
             onSuccess = {
@@ -649,19 +627,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val json = repo.exportOcrAndExternalRulePackJson()
                     val out = appContext.contentResolver.openOutputStream(uri, "wt")
                         ?: appContext.contentResolver.openOutputStream(uri)
-                        ?: return@withContext false
+                        ?: return@withContext "无法写入所选文件"
                     out.use { stream ->
                         stream.write(json.toByteArray(Charsets.UTF_8))
                         stream.flush()
                     }
-                    true
+                    "已导出规则包（仅含规则 JSON，不含图片）"
+                } catch (e: IllegalArgumentException) {
+                    e.message ?: "规则包无法导出"
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (_: Exception) {
-                    false
+                    "导出规则包失败，请重试"
                 }
             }
-            emitStatusMessage(
-                if (exported) "已导出规则包（仅含规则 JSON，不含图片）" else "导出规则包失败，请重试"
-            )
+            emitStatusMessage(exported)
         }
     }
 

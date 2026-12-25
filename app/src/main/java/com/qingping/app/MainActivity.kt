@@ -394,6 +394,7 @@ private fun QingPingRoot(viewModel: MainViewModel = viewModel()) {
             installedAppsLoaded = state.installedAppsLoaded,
             appResolver = viewModel.appResolver,
             existingCustomOcrRules = state.ruleState.effectiveCustomOcrRules,
+            localRules = state.ruleState.localCustomOcrRules,
             excludedSkipPhrases = viewModel.builtinExcludedPhrases,
             onLoadInstalledApps = { viewModel.loadInstalledApps(forceRefresh = false) },
             onDismiss = { showScreenshotTeachSheet = false },

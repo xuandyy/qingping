@@ -855,7 +855,15 @@ object ExternalRuleJsonCodec {
     ): String {
         val safeName = bundleName.trim().ifEmpty { "清屏规则包" }.take(64)
         val safeVersion = bundleVersion.trim().ifEmpty { "1.0" }.take(32)
-        val sanitizedOcr = ocrRules.mapNotNull { OcrCustomRuleValidator.sanitizeRule(it) }
+        require(nodeRules.isNotEmpty() || ocrRules.isNotEmpty()) { "暂无可导出的规则" }
+        require(ocrRules.all { it.enabled }) { "v2 规则包无法保留已停用 OCR 规则的状态" }
+        val sanitizedOcr = ocrRules.map {
+            val safe = OcrCustomRuleValidator.sanitizeRule(it)
+            require(safe != null && safe.skipKeywords == it.skipKeywords && safe.adEvidenceKeywords == it.adEvidenceKeywords) {
+                "规则含无效或超限词条，未导出"
+            }
+            safe
+        }
 
         val root = LinkedHashMap<String, Any?>()
         root["schemaVersion"] = ExternalRuleParserAndValidator.SUPPORTED_SCHEMA_VERSION
@@ -864,7 +872,7 @@ object ExternalRuleJsonCodec {
         if (nodeRules.isNotEmpty()) {
             root["appRules"] = nodeRules.map { encodeAppRule(it) }
         }
-        if (sanitizedOcr.isNotEmpty() || nodeRules.isEmpty()) {
+        if (sanitizedOcr.isNotEmpty()) {
             root["ocrRules"] = sanitizedOcr.map { encodeOcrRule(it, includeEnabled = false) }
         }
         return GovernanceJson.stringify(root)

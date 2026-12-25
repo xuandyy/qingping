@@ -40,7 +40,6 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -81,7 +80,10 @@ import com.qingping.app.model.InstalledAppInfo
 import com.qingping.app.ocr.ScreenshotTeachAnalysis
 import com.qingping.app.ocr.ScreenshotTeachAnalyzer
 import com.qingping.app.ui.theme.LocalQingPingColors
+import com.qingping.app.engine.rules.mergeOcrRule
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlin.math.hypot
 import kotlin.math.min
@@ -108,6 +110,7 @@ fun ScreenshotTeachSheet(
     installedAppsLoaded: Boolean,
     appResolver: InstalledAppResolver,
     existingCustomOcrRules: List<CustomOcrRule>,
+    localRules: List<CustomOcrRule>,
     excludedSkipPhrases: Collection<String>,
     initialPackageName: String? = null,
     onLoadInstalledApps: () -> Unit,
@@ -130,7 +133,7 @@ fun ScreenshotTeachSheet(
         onLoadInstalledApps()
     }
 
-    var disposed by remember { mutableStateOf(false) }
+    var dryRunJob by remember { mutableStateOf<Job?>(null) }
     var activeJob by remember { mutableStateOf<Job?>(null) }
 
     var selectedApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
@@ -138,7 +141,7 @@ fun ScreenshotTeachSheet(
     var appValidationError by remember { mutableStateOf<String?>(null) }
 
     var screenshotBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var imageBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    val imageBitmap = remember(screenshotBitmap) { screenshotBitmap?.asImageBitmap() }
     var isAnalyzing by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
 
@@ -163,13 +166,19 @@ fun ScreenshotTeachSheet(
         }
     }
 
-    fun replaceBitmap(newBitmap: Bitmap?) {
-        val old = screenshotBitmap
-        screenshotBitmap = newBitmap
-        imageBitmap = newBitmap?.asImageBitmap()
-        if (old != null && old !== newBitmap) {
-            ScreenshotTeachAnalyzer.safeRecycle(old)
-        }
+    fun invalidateTrial() {
+        dryRunJob?.cancel()
+        dryRunJob = null
+        isDryRunning = false
+        dryRunDiagnosis = null
+    }
+
+    fun closeSheet() {
+        activeJob?.cancel()
+        invalidateTrial()
+        // The renderer and the recognizer can still own the bitmap after the sheet is removed.
+        screenshotBitmap = null
+        onDismiss()
     }
 
     fun clearSelectionsAndDryRun() {
@@ -178,18 +187,7 @@ fun ScreenshotTeachSheet(
         inferredRegionHint = OcrRegionHint.ANY_TOP
         selectedEvidenceByBlockId.clear()
         wordGuardrailError = null
-        dryRunDiagnosis = null
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            disposed = true
-            activeJob?.cancel()
-            activeJob = null
-            ScreenshotTeachAnalyzer.safeRecycle(screenshotBitmap)
-            screenshotBitmap = null
-            imageBitmap = null
-        }
+        invalidateTrial()
     }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
@@ -200,41 +198,46 @@ fun ScreenshotTeachSheet(
         loadError = null
         wordGuardrailError = null
         isAnalyzing = true
+        screenshotBitmap = null
         clearSelectionsAndDryRun()
         analysis = null
 
         activeJob = scope.launch {
             val decoded = ScreenshotTeachAnalyzer.decodeScreenshotInMemory(context, uri)
-            if (disposed) {
-                ScreenshotTeachAnalyzer.safeRecycle(decoded)
-                return@launch
-            }
+            ensureActive()
             if (decoded == null) {
                 isAnalyzing = false
                 loadError = "无法读取所选截图，请重新选择一张清晰的全屏截图"
-                return@launch
-            }
-            replaceBitmap(decoded)
-            val pkg = selectedApp?.packageName.orEmpty()
-            val result = try {
-                ScreenshotTeachAnalyzer.recognizeAndDiagnose(
-                    bitmap = decoded,
-                    packageName = pkg,
-                    existingRules = existingCustomOcrRules
-                )
-            } catch (_: Throwable) {
-                null
-            }
-            if (disposed) {
-                return@launch
-            }
-            isAnalyzing = false
-            if (result == null) {
-                loadError = "本地文字识别未完成，请换一张截图重试"
             } else {
-                analysis = result
+                screenshotBitmap = decoded
             }
         }
+    }
+
+    // One owner for recognition/diagnosis. Changing image, app or rules cancels the old result.
+    LaunchedEffect(screenshotBitmap, selectedApp?.packageName, existingCustomOcrRules) {
+        invalidateTrial()
+        val bmp = screenshotBitmap ?: return@LaunchedEffect
+        val pkg = selectedApp?.packageName.orEmpty()
+        val previous = analysis
+        isAnalyzing = true
+        analysis = null
+        try {
+            val next = if (previous == null) {
+                ScreenshotTeachAnalyzer.recognizeAndDiagnose(bmp, pkg, existingCustomOcrRules)
+            } else {
+                previous.copy(initialDiagnosis = ScreenshotTeachAnalyzer.dryRunWithCandidateRule(
+                    bmp, previous.textBlocks, pkg, existingCustomOcrRules, null
+                ))
+            }
+            ensureActive()
+            if (screenshotBitmap === bmp && selectedApp?.packageName.orEmpty() == pkg) analysis = next
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            loadError = "本地文字识别未完成，请换一张截图重试"
+        }
+        if (screenshotBitmap === bmp && selectedApp?.packageName.orEmpty() == pkg) isAnalyzing = false
     }
 
     fun launchScreenshotPicker() {
@@ -248,7 +251,7 @@ fun ScreenshotTeachSheet(
     fun handleSelectBlock(block: OcrTextBlock) {
         val currentAnalysis = analysis ?: return
         wordGuardrailError = null
-        dryRunDiagnosis = null
+        invalidateTrial()
 
         when (tapMode) {
             TeachTapMode.SKIP -> {
@@ -314,8 +317,7 @@ fun ScreenshotTeachSheet(
         if (skips.isEmpty() && evidences.isEmpty()) return
 
         wordGuardrailError = null
-        isDryRunning = true
-        val candidateRule = CustomOcrRule(
+        val incoming = CustomOcrRule(
             packageName = app.packageName,
             appName = app.appName,
             skipKeywords = skips,
@@ -324,19 +326,32 @@ fun ScreenshotTeachSheet(
             enabled = true,
             origin = CustomOcrRuleOrigin.LOCAL
         )
-        scope.launch {
+        val candidateRule = try {
+            mergeOcrRule(localRules.firstOrNull { it.scopeKey == incoming.scopeKey }, incoming)
+        } catch (e: IllegalArgumentException) {
+            wordGuardrailError = e.message
+            return
+        }
+        isDryRunning = true
+        dryRunJob = scope.launch {
             val result = try {
                 ScreenshotTeachAnalyzer.dryRunWithCandidateRule(
                     bitmap = bmp,
                     textBlocks = currentAnalysis.textBlocks,
                     packageName = app.packageName,
-                    existingRules = existingCustomOcrRules,
+                    existingRules = existingCustomOcrRules.filterNot {
+                        it.scopeKey == incoming.scopeKey && it.origin == CustomOcrRuleOrigin.LOCAL
+                    },
                     candidateRule = candidateRule
                 )
-            } catch (_: Throwable) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                wordGuardrailError = "试跑未完成，请重试"
                 null
             }
-            if (disposed || analysis !== currentAnalysis) return@launch
+            ensureActive()
+            if (analysis !== currentAnalysis || screenshotBitmap !== bmp || selectedApp != app) return@launch
             isDryRunning = false
             dryRunDiagnosis = result
             if (result?.decision is OcrMatchDecision.TapTarget) {
@@ -356,10 +371,7 @@ fun ScreenshotTeachSheet(
     val canSave = selectedApp != null && hasAnySelectedWord && !isAnalyzing
 
     ModalBottomSheet(
-        onDismissRequest = {
-            replaceBitmap(null)
-            onDismiss()
-        },
+        onDismissRequest = ::closeSheet,
         sheetState = sheetState,
         containerColor = colors.surface
     ) {
@@ -494,23 +506,7 @@ fun ScreenshotTeachSheet(
                                 appValidationError = null
                                 selectedApp = app
                                 showAppPicker = false
-                                dryRunDiagnosis = null
-                                val bmp = screenshotBitmap
-                                val currentAnalysis = analysis
-                                if (bmp != null && !bmp.isRecycled && currentAnalysis != null) {
-                                    scope.launch {
-                                        val refreshed = ScreenshotTeachAnalyzer.dryRunWithCandidateRule(
-                                            bitmap = bmp,
-                                            textBlocks = currentAnalysis.textBlocks,
-                                            packageName = app.packageName,
-                                            existingRules = existingCustomOcrRules,
-                                            candidateRule = null
-                                        )
-                                        if (!disposed && analysis === currentAnalysis) {
-                                            analysis = currentAnalysis.copy(initialDiagnosis = refreshed)
-                                        }
-                                    }
-                                }
+                                invalidateTrial()
                             }
                         }
                     )
@@ -694,7 +690,7 @@ fun ScreenshotTeachSheet(
                                         selectedSkipBlockId = null
                                         selectedSkipKeyword = null
                                         inferredRegionHint = OcrRegionHint.ANY_TOP
-                                        dryRunDiagnosis = null
+                                        invalidateTrial()
                                     }
                                 )
                             }
@@ -707,7 +703,7 @@ fun ScreenshotTeachSheet(
                                     onRemove = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         selectedEvidenceByBlockId.remove(blockId)
-                                        dryRunDiagnosis = null
+                                        invalidateTrial()
                                     }
                                 )
                             }
@@ -769,8 +765,7 @@ fun ScreenshotTeachSheet(
                                 if (err != null) {
                                     wordGuardrailError = err
                                 } else {
-                                    replaceBitmap(null)
-                                    onDismiss()
+                                    closeSheet()
                                 }
                             }
                             .padding(horizontal = 12.dp, vertical = 10.dp),

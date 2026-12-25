@@ -1,5 +1,7 @@
 package com.qingping.app.engine.ocr
 
+import com.qingping.app.model.RuleSource
+
 import com.qingping.app.engine.rules.CustomOcrRule
 
 data class OcrRect(
@@ -113,7 +115,8 @@ sealed interface OcrMatchDecision {
         val tapY: Int,
         val matchedBlockId: Int,
         val ruleLabel: String,
-        val evidenceTags: Set<String>
+        val evidenceTags: Set<String>,
+        val ruleSource: RuleSource = RuleSource.BUILTIN
     ) : OcrMatchDecision
 
     data class NoAction(val reason: String) : OcrMatchDecision

@@ -574,7 +574,7 @@ private fun AppStatDetailSheet(
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                         }
-                                        if (event.ruleSource == RuleSource.EXTERNAL) {
+                                        if (event.ruleSource != RuleSource.BUILTIN) {
                                             Box(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(6.dp))
@@ -587,7 +587,7 @@ private fun AppStatDetailSheet(
                                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                                             ) {
                                                 Text(
-                                                    text = "外部规则",
+                                                    text = event.ruleSource.displayName,
                                                     color = colors.cobalt,
                                                     fontSize = 10.5.sp,
                                                     fontWeight = FontWeight.SemiBold
