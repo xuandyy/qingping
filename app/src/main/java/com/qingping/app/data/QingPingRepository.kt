@@ -209,10 +209,22 @@ class QingPingRepository(context: Context, private val db: QingPingDatabaseHelpe
         return reset
     }
 
-    fun resolveRuleSourceForPackage(packageName: String, scopedRuleMatched: Boolean = false): RuleSource {
+    fun resolveRuleSourceForPackage(
+        packageName: String,
+        scopedRuleMatched: Boolean = false,
+        ruleLabel: String? = null
+    ): RuleSource {
         val hasEnabledExternal = _mergedRuleState.value.governedRules.any {
-            it.packageName == packageName && it.source == RuleSource.EXTERNAL && it.enabled &&
-                (it.scopedSplash == null || scopedRuleMatched)
+            if (it.packageName != packageName || it.source != RuleSource.EXTERNAL || !it.enabled) {
+                return@any false
+            }
+            val hasScopeConstraint = it.scopedSplash?.hasAnyConstraint == true
+            if (!hasScopeConstraint || scopedRuleMatched) {
+                true
+            } else {
+                !ruleLabel.isNullOrBlank() &&
+                    (ruleLabel.startsWith("限定开屏规则 · ") || ruleLabel.startsWith("专属规则 · "))
+            }
         }
         return if (hasEnabledExternal) RuleSource.EXTERNAL else RuleSource.BUILTIN
     }

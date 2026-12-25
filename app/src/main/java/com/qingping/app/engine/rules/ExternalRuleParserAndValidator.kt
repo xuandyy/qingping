@@ -224,16 +224,12 @@ object ExternalRuleParserAndValidator {
                 continue
             }
 
-            if (schemaVersion == 2) {
-                val validated = scopedRule(ruleObj)
-                if (validated == null || pkg in builtinConfig.appRulesByPackage) {
-                    rejectedEntries.add(RejectedRuleEntry(pkg, "限定开屏规则格式不完整、不安全或与内置规则冲突"))
-                } else {
-                    acceptedRules.add(validated)
-                }
-                continue
+            val allowedRuleKeys = if (schemaVersion == 2) {
+                setOf("packageName", "appName", "viewIds", "keywords", "tapPoint", "scope")
+            } else {
+                setOf("packageName", "appName", "viewIds", "keywords", "tapPoint")
             }
-            if (ruleObj.keys.any { it !in setOf("packageName", "appName", "viewIds", "keywords", "tapPoint") }) {
+            if (ruleObj.keys.any { it !in allowedRuleKeys }) {
                 rejectedEntries.add(RejectedRuleEntry(pkg, "含有无法表达的规则条件"))
                 continue
             }
@@ -316,6 +312,16 @@ object ExternalRuleParserAndValidator {
                 continue
             }
 
+            var parsedScope: ScopedSplash? = null
+            if (schemaVersion == 2 && ruleObj.containsKey("scope") && ruleObj["scope"] != null) {
+                val (scope, scopeError) = parseOptionalScope(ruleObj["scope"], validViewIds)
+                if (scopeError != null) {
+                    rejectedEntries.add(RejectedRuleEntry(pkg, scopeError))
+                    continue
+                }
+                parsedScope = scope
+            }
+
             val appName = (ruleObj["appName"] as? String)
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
@@ -328,7 +334,8 @@ object ExternalRuleParserAndValidator {
                     appName = appName,
                     viewIds = validViewIds,
                     keywords = validKeywords.toList(),
-                    tapPoint = null
+                    tapPoint = null,
+                    scopedSplash = parsedScope
                 )
             )
             if (builtinConfig.appRulesByPackage.containsKey(pkg)) {
@@ -336,7 +343,7 @@ object ExternalRuleParserAndValidator {
             }
         }
 
-        val candidateBundle = if (acceptedRules.isNotEmpty() && (schemaVersion == 1 || rejectedEntries.isEmpty())) {
+        val candidateBundle = if (acceptedRules.isNotEmpty()) {
             ExternalRuleBundle(
                 schemaVersion = schemaVersion,
                 bundleName = normalizedBundleName,
@@ -359,26 +366,59 @@ object ExternalRuleParserAndValidator {
         )
     }
 
-    /** A dedicated splash screen, one exact app-owned resource ID, no selectors or configurable actions. */
-    private fun scopedRule(obj: Map<String, Any?>): AppSkipRule? {
-        if (obj.keys != setOf("packageName", "appName", "viewIds", "scope")) return null
-        val pkg = obj["packageName"] as? String ?: return null
-        val name = obj["appName"] as? String ?: return null
-        if (!isValidPackageName(pkg) || isProtectedPackage(pkg) || name.isBlank() || name.length > 64) return null
-        val scope = obj["scope"] as? Map<*, *> ?: return null
-        if (scope.keys != setOf("activityName", "versionName", "evidenceViewId")) return null
-        val activity = scope["activityName"] as? String ?: return null
-        val version = scope["versionName"] as? String ?: return null
-        if (!Regex("[0-9A-Za-z.][0-9A-Za-z._+-]{0,39}").matches(version)) return null
-        val evidence = scope["evidenceViewId"] as? String ?: return null
-        if (!isValidViewId(evidence) || !evidence.startsWith("$pkg:id/")) return null
-        if (activity.length > 200 || !Regex("^[a-zA-Z_][a-zA-Z0-9_]*(\\.[a-zA-Z_][a-zA-Z0-9_]*)+").matches(activity) ||
-            activity.substringAfterLast('.') !in setOf("SplashActivity", "SplashAdActivity", "AdvertisementActivity")) return null
-        val id = (obj["viewIds"] as? List<*>)?.singleOrNull() as? String ?: return null
-        if (!isValidViewId(id) || !id.startsWith("$pkg:id/") ||
-            !id.substringAfter(":id/").contains("skip", ignoreCase = true)) return null
-        if (id == evidence) return null
-        return AppSkipRule(pkg, name, setOf(id), scopedSplash = ScopedSplash(activity, version, evidence))
+    private val ACTIVITY_NAME_REGEX = Regex("^\\.?[a-zA-Z_][a-zA-Z0-9_$]*(\\.[a-zA-Z_][a-zA-Z0-9_$]*)*$")
+    private val VERSION_NAME_REGEX = Regex("^[0-9A-Za-z.][0-9A-Za-z._+-]{0,39}$")
+
+    /** Optional scope constraints for schema v2; every sub-field is optional. */
+    private fun parseOptionalScope(
+        rawScope: Any?,
+        validViewIds: Set<String>
+    ): Pair<ScopedSplash?, String?> {
+        val scope = rawScope as? Map<*, *>
+            ?: return null to "scope 字段必须为对象"
+        if (scope.keys.any { it !in setOf("activityName", "versionName", "evidenceViewId") }) {
+            return null to "scope 含有不支持的限定字段"
+        }
+
+        val activityName = when (val raw = scope["activityName"]) {
+            null -> null
+            is String -> raw.trim().takeIf { it.isNotEmpty() }?.also { act ->
+                if (act.length > 200 || !ACTIVITY_NAME_REGEX.matches(act)) {
+                    return null to "scope.activityName 格式无效"
+                }
+            }
+            else -> return null to "scope.activityName 必须为字符串"
+        }
+
+        val versionName = when (val raw = scope["versionName"]) {
+            null -> null
+            is String -> raw.trim().takeIf { it.isNotEmpty() }?.also { ver ->
+                if (!VERSION_NAME_REGEX.matches(ver)) {
+                    return null to "scope.versionName 格式无效"
+                }
+            }
+            else -> return null to "scope.versionName 必须为字符串"
+        }
+
+        val evidenceViewId = when (val raw = scope["evidenceViewId"]) {
+            null -> null
+            is String -> raw.trim().takeIf { it.isNotEmpty() }?.also { ev ->
+                if (!isValidViewId(ev)) {
+                    return null to "scope.evidenceViewId 格式无效"
+                }
+                if (validViewIds.size == 1 && ev in validViewIds) {
+                    return null to "scope.evidenceViewId 不能与唯一目标控件 ID 相同"
+                }
+            }
+            else -> return null to "scope.evidenceViewId 必须为字符串"
+        }
+
+        val parsed = ScopedSplash(
+            activityName = activityName,
+            versionName = versionName,
+            evidenceViewId = evidenceViewId
+        )
+        return (if (parsed.hasAnyConstraint) parsed else null) to null
     }
 
     internal fun isValidPackageName(packageName: String): Boolean {
@@ -488,8 +528,7 @@ object RuleMerger {
 
         val enabledExternalPackages = HashSet<String>()
         for (pkg in externalMap.keys) {
-            if (ruleKeyFor(RuleSource.EXTERNAL, pkg) !in disabledRuleKeys &&
-                !(externalMap[pkg]?.scopedSplash != null && pkg in builtinMap)) {
+            if (ruleKeyFor(RuleSource.EXTERNAL, pkg) !in disabledRuleKeys) {
                 enabledExternalPackages.add(pkg)
             }
         }
@@ -578,10 +617,17 @@ object ExternalRuleJsonCodec {
                 put("packageName", rule.packageName)
                 put("appName", rule.appName)
                 put("viewIds", rule.viewIds.toList())
-                if (rule.scopedSplash != null) put("scope", linkedMapOf(
-                    "activityName" to rule.scopedSplash.activityName, "versionName" to rule.scopedSplash.versionName,
-                    "evidenceViewId" to rule.scopedSplash.evidenceViewId))
-                else put("keywords", rule.keywords)
+                if (rule.keywords.isNotEmpty() || rule.scopedSplash == null) {
+                    put("keywords", rule.keywords)
+                }
+                val scoped = rule.scopedSplash
+                if (scoped != null && scoped.hasAnyConstraint) {
+                    val scopeMap = LinkedHashMap<String, Any?>()
+                    scoped.activityName?.let { scopeMap["activityName"] = it }
+                    scoped.versionName?.let { scopeMap["versionName"] = it }
+                    scoped.evidenceViewId?.let { scopeMap["evidenceViewId"] = it }
+                    put("scope", scopeMap)
+                }
             }
         }
         return GovernanceJson.stringify(root)

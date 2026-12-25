@@ -1186,7 +1186,7 @@ class OcrFallbackEngineTest {
         )
         assertTrue("Expected TapTarget on LodingActivity plain skip with promo CTA, got $vipshopPlainPromo", vipshopPlainPromo is OcrMatchDecision.TapTarget)
 
-        // 3. Same countdown pill WITHOUT ad/CTA on MainActivity must still return missing_ad_evidence
+        // 3. Same strong top-right countdown pill on MainActivity WITHOUT nav/onboarding now matches via splash_corner_countdown
         val onMain = engine.evaluate(
             context(
                 blocks = listOf(skipCountdown),
@@ -1194,8 +1194,36 @@ class OcrFallbackEngineTest {
                 activityName = "com.achievo.vipshop.activity.MainActivity"
             )
         )
-        assertTrue(onMain is OcrMatchDecision.NoAction)
-        assertEquals("missing_ad_evidence", (onMain as OcrMatchDecision.NoAction).reason)
+        assertTrue("Expected TapTarget via splash_corner_countdown on clean MainActivity splash, got $onMain", onMain is OcrMatchDecision.TapTarget)
+        assertTrue((onMain as OcrMatchDecision.TapTarget).evidenceTags.contains("splash_corner_countdown"))
+
+        // 3b. Control group: on MainActivity with bottom nav tabs or onboarding/privacy cues, the same strong pill must return NoAction
+        val onMainWithNavTabs = engine.evaluate(
+            context(
+                blocks = listOf(
+                    skipCountdown,
+                    OcrTextBlock(id = 6, text = "首页", bounds = OcrRect(60, 2240, 180, 2320)),
+                    OcrTextBlock(id = 7, text = "我的", bounds = OcrRect(880, 2240, 1000, 2320))
+                ),
+                shapes = mapOf(1 to strongShape(ButtonShapeKind.PILL, container)),
+                activityName = "com.achievo.vipshop.activity.MainActivity"
+            )
+        )
+        assertTrue("Bottom nav tabs on MainActivity must veto countdown pill, got $onMainWithNavTabs", onMainWithNavTabs is OcrMatchDecision.NoAction)
+
+        for (guardText in listOf("欢迎使用", "隐私政策")) {
+            val onMainWithOnboarding = engine.evaluate(
+                context(
+                    blocks = listOf(
+                        skipCountdown,
+                        OcrTextBlock(id = 8, text = guardText, bounds = OcrRect(340, 1820, 740, 1900))
+                    ),
+                    shapes = mapOf(1 to strongShape(ButtonShapeKind.PILL, container)),
+                    activityName = "com.achievo.vipshop.activity.MainActivity"
+                )
+            )
+            assertTrue("Onboarding cue '$guardText' on MainActivity must veto countdown pill, got $onMainWithOnboarding", onMainWithOnboarding is OcrMatchDecision.NoAction)
+        }
 
         // 4. Plain "跳过" WITHOUT promo CTA on WelcomeActivity / LodingActivity (onboarding) must still reject
         val onboarding = engine.evaluate(
@@ -1282,5 +1310,277 @@ class OcrFallbackEngineTest {
             )
         )
         assertTrue("Parenthesized '(3)' must stay rejected, got $rejectedDigit", rejectedDigit is OcrMatchDecision.NoAction)
+    }
+
+    @Test
+    fun realShot1BaiduPanteneTwoDigitCountdownMergedAndSplitWithTranslucentContourMatches() {
+        val brandBadge = OcrTextBlock(id = 1, text = "品牌广告", bounds = OcrRect(48, 108, 205, 160))
+        val swipeCta = OcrTextBlock(id = 2, text = "上滑/点击查看详情", bounds = OcrRect(250, 1820, 830, 1895))
+
+        // 整块 "跳过 02" + 半透明弱轮廓
+        val wholeSkip = OcrTextBlock(id = 3, text = "跳过 02", bounds = OcrRect(855, 106, 1015, 160))
+        val wholeDecision = engine.evaluate(
+            context(
+                blocks = listOf(brandBadge, swipeCta, wholeSkip),
+                shapes = mapOf(3 to weakShape()),
+                packageName = "com.baidu.searchbox",
+                activityName = "com.baidu.searchbox.MainActivity"
+            )
+        )
+        assertTrue("Expected TapTarget for single-block '跳过 02', got $wholeDecision", wholeDecision is OcrMatchDecision.TapTarget)
+
+        // 拆分为 "跳过" + "02" 两块 + 半透明弱轮廓
+        val skipWord = OcrTextBlock(id = 4, text = "跳过", bounds = OcrRect(855, 106, 945, 160))
+        val twoDigit = OcrTextBlock(id = 5, text = "02", bounds = OcrRect(955, 106, 1015, 160))
+        val splitDecision = engine.evaluate(
+            context(
+                blocks = listOf(brandBadge, swipeCta, skipWord, twoDigit),
+                shapes = mapOf(4 to weakShape()),
+                packageName = "com.baidu.searchbox",
+                activityName = "com.baidu.searchbox.MainActivity"
+            )
+        )
+        assertTrue("Expected TapTarget for split '跳过' + '02', got $splitDecision", splitDecision is OcrMatchDecision.TapTarget)
+    }
+
+    @Test
+    fun realShot2TencentVideoShuUemuraDarkTranslucentPlainSkipMatches() {
+        val interactiveBadge = OcrTextBlock(id = 1, text = "互动广告", bounds = OcrRect(54, 108, 210, 160))
+        val plainSkip = OcrTextBlock(id = 2, text = "跳过", bounds = OcrRect(890, 108, 1010, 160))
+        val flipMotion = OcrTextBlock(id = 3, text = "翻转手机", bounds = OcrRect(380, 1760, 700, 1825))
+        val jumpStore = OcrTextBlock(id = 4, text = "跳转至植村秀官方旗舰店", bounds = OcrRect(220, 1840, 860, 1905))
+
+        // 黑底深灰半透明纯“跳过”（无强轮廓，依靠双证据命中）
+        val multiEvidenceDecision = engine.evaluate(
+            context(
+                blocks = listOf(interactiveBadge, plainSkip, flipMotion, jumpStore),
+                shapes = mapOf(2 to weakShape()),
+                packageName = "com.tencent.qqlive",
+                activityName = "com.tencent.qqlive.MainActivity"
+            )
+        )
+        assertTrue("Expected TapTarget on dark translucent plain skip with dual evidence, got $multiEvidenceDecision", multiEvidenceDecision is OcrMatchDecision.TapTarget)
+        assertTrue((multiEvidenceDecision as OcrMatchDecision.TapTarget).evidenceTags.contains("blended_plain_skip"))
+
+        // 仅保留“互动广告” + 低对比度半透明轮廓（无强轮廓）同样可命中
+        val lowContrastDarkPill = ButtonShapeEvidence(
+            shapeKind = ButtonShapeKind.NONE,
+            hasDistinctContainer = false,
+            contrastRatio = 1.20f,
+            interiorUniformity = 0.45f,
+            edgeContinuity = 0.35f
+        )
+        val badgeLowContrastDecision = engine.evaluate(
+            context(
+                blocks = listOf(interactiveBadge, plainSkip),
+                shapes = mapOf(2 to lowContrastDarkPill),
+                packageName = "com.tencent.qqlive",
+                activityName = "com.tencent.qqlive.MainActivity"
+            )
+        )
+        assertTrue("Expected TapTarget on interactive badge + low-contrast plain skip, got $badgeLowContrastDecision", badgeLowContrastDecision is OcrMatchDecision.TapTarget)
+    }
+
+    @Test
+    fun realShot3BaiduNetdiskMemoryReportTranslucentCountdownMatchesAndCornerCropRetryGateWorks() {
+        val title = OcrTextBlock(id = 1, text = "回忆报告", bounds = OcrRect(340, 520, 740, 620))
+        val clipboardToast = OcrTextBlock(id = 2, text = "百度网盘正在访问剪贴板", bounds = OcrRect(190, 2140, 890, 2220))
+        val lightBlueSkip = OcrTextBlock(id = 3, text = "跳过 3", bounds = OcrRect(860, 108, 1010, 160))
+
+        // 无“广告”字样、无底部 CTA、右上角浅蓝半透明“跳过 3”（无强轮廓）-> OCR 命中
+        val decision = engine.evaluate(
+            context(
+                blocks = listOf(title, clipboardToast, lightBlueSkip),
+                shapes = mapOf(3 to weakShape()),
+                packageName = "com.baidu.netdisk",
+                activityName = "com.baidu.netdisk.MainActivity"
+            )
+        )
+        assertTrue("Expected TapTarget for translucent '跳过 3' without ad badge/CTA, got $decision", decision is OcrMatchDecision.TapTarget)
+        assertTrue((decision as OcrMatchDecision.TapTarget).evidenceTags.contains("splash_corner_countdown"))
+
+        // 全图漏认右上角“跳过 3”时，允许触发右上角 2x 裁切重试
+        assertTrue(
+            engine.shouldRetryTopRightCornerCrop(
+                textBlocks = listOf(title, clipboardToast),
+                screenWidth = screenW,
+                screenHeight = screenH
+            )
+        )
+
+        // 若页面存在底部导航栏（首页/我的）或隐私政策，严禁触发裁切重试
+        assertFalse(
+            engine.shouldRetryTopRightCornerCrop(
+                textBlocks = listOf(
+                    title,
+                    OcrTextBlock(id = 4, text = "首页", bounds = OcrRect(60, 2240, 180, 2320)),
+                    OcrTextBlock(id = 5, text = "我的", bounds = OcrRect(880, 2240, 1000, 2320))
+                ),
+                screenWidth = screenW,
+                screenHeight = screenH
+            )
+        )
+        assertFalse(
+            engine.shouldRetryTopRightCornerCrop(
+                textBlocks = listOf(
+                    title,
+                    OcrTextBlock(id = 6, text = "隐私政策", bounds = OcrRect(340, 1820, 740, 1895))
+                ),
+                screenWidth = screenW,
+                screenHeight = screenH
+            )
+        )
+    }
+
+    @Test
+    fun realShot4YuanbaoSplashComplexBackgroundCountdownMatchesWhileNegativePhrasesReject() {
+        val yuanbaoBadge = OcrTextBlock(id = 1, text = "广告 元保", bounds = OcrRect(48, 2220, 220, 2275))
+        val swipePrompt = OcrTextBlock(id = 2, text = "滑动屏幕", bounds = OcrRect(380, 1740, 700, 1805))
+        val jumpDesc = OcrTextBlock(id = 3, text = "跳转至详情页或第三方应用", bounds = OcrRect(200, 1825, 880, 1890))
+
+        // 雪松复杂背景上的半透明“跳过 3”与“跳过/3”（无强轮廓）均命中 TapTarget
+        for (skipText in listOf("跳过 3", "跳过/3")) {
+            val skipBlock = OcrTextBlock(id = 4, text = skipText, bounds = OcrRect(860, 108, 1010, 160))
+            val decision = engine.evaluate(
+                context(
+                    blocks = listOf(yuanbaoBadge, swipePrompt, jumpDesc, skipBlock),
+                    shapes = mapOf(4 to weakShape()),
+                    packageName = "com.yuanbao.insurance",
+                    activityName = "com.yuanbao.insurance.MainActivity"
+                )
+            )
+            assertTrue("Expected TapTarget for Yuanbao '$skipText', got $decision", decision is OcrMatchDecision.TapTarget)
+        }
+
+        // 负面词坚决返回 NoAction（即便有强轮廓与完整广告披露）
+        val container = OcrRect(835, 92, 1030, 172)
+        for (rejectedText in listOf("Skip 15s", "奖励跳过", "不可跳过")) {
+            val badBlock = OcrTextBlock(id = 5, text = rejectedText, bounds = OcrRect(845, 108, 1020, 160))
+            val decision = engine.evaluate(
+                context(
+                    blocks = listOf(yuanbaoBadge, swipePrompt, jumpDesc, badBlock),
+                    shapes = mapOf(5 to strongShape(ButtonShapeKind.PILL, container)),
+                    packageName = "com.yuanbao.insurance",
+                    activityName = "com.yuanbao.insurance.MainActivity"
+                )
+            )
+            assertTrue("Expected NoAction for '$rejectedText', got $decision", decision is OcrMatchDecision.NoAction)
+        }
+    }
+
+    @Test
+    fun dedicatedSplashActivityRecognizesSplashVariantsAndRejectsNormalPages() {
+        assertTrue(OcrSkipDecisionEngine.isDedicatedSplashActivity("com.huawei.himovie.SplashScreenActivity"))
+        assertTrue(OcrSkipDecisionEngine.isDedicatedSplashActivity("com.tencent.qqlive.SplashHomeActivity"))
+        assertTrue(OcrSkipDecisionEngine.isDedicatedSplashActivity("SplashMainActivity"))
+        assertFalse(OcrSkipDecisionEngine.isDedicatedSplashActivity("MainActivity"))
+        assertFalse(OcrSkipDecisionEngine.isDedicatedSplashActivity("PageActivity"))
+    }
+
+    @Test
+    fun strollerSplashOcrLayoutTapsTopCenterSkipWithoutStrongShapeAndVetoesTouchingCommercialCta() {
+        val topCenterSkip = OcrTextBlock(id = 1, text = "(跳过", bounds = OcrRect(432, 116, 485, 142))
+        val separatedCta = OcrTextBlock(id = 2, text = "立即获取", bounds = OcrRect(692, 96, 816, 134))
+        val verticalSwipe = OcrTextBlock(id = 3, text = "向上滑 |滑跳转", bounds = OcrRect(399, 1152, 461, 1651))
+        val jumpDest = OcrTextBlock(id = 4, text = "跳转详情页或第三方应用", bounds = OcrRect(220, 1840, 667, 1895))
+
+        val decision = engine.evaluate(
+            OcrScreenContext(
+                packageName = "com.zhcx.realtimebus",
+                activityName = "com.zhcx.realtimebus.StartUpPagerActivity",
+                screenWidth = 887,
+                screenHeight = 1920,
+                textBlocks = listOf(topCenterSkip, separatedCta, verticalSwipe, jumpDest),
+                shapeByBlockId = mapOf(1 to weakShape(ButtonShapeKind.NONE)) // contrastRatio = 1.15f
+            )
+        )
+        assertTrue("Expected TapTarget on stroller top-center '(跳过', got $decision", decision is OcrMatchDecision.TapTarget)
+        val tap = decision as OcrMatchDecision.TapTarget
+        assertEquals(1, tap.matchedBlockId)
+        assertEquals(topCenterSkip.bounds.centerX, tap.tapX)
+        assertEquals(topCenterSkip.bounds.centerY, tap.tapY)
+        assertTrue(tap.evidenceTags.contains("top_center_splash_skip"))
+
+        // Touching / overlapping "立即获取" within 4px right next to "跳过" -> dangerous_adjacent_commercial_text
+        val skip = OcrTextBlock(id = 10, text = "跳过", bounds = OcrRect(760, 100, 840, 148))
+        val touchingCta = OcrTextBlock(id = 11, text = "立即获取", bounds = OcrRect(844, 100, 1000, 148))
+        val adBadge = OcrTextBlock(id = 12, text = "广告", bounds = OcrRect(48, 2240, 128, 2290))
+        val touchingDecision = engine.evaluate(
+            context(
+                blocks = listOf(skip, touchingCta, adBadge),
+                shapes = mapOf(10 to strongShape(ButtonShapeKind.PILL))
+            )
+        )
+        assertTrue("Expected NoAction for touching 立即获取, got $touchingDecision", touchingDecision is OcrMatchDecision.NoAction)
+        assertEquals("dangerous_adjacent_commercial_text", (touchingDecision as OcrMatchDecision.NoAction).reason)
+    }
+
+    @Test
+    fun overlappingCornerCropCandidateSubsumesBareDigitWhileDisjointCandidatesRemainAmbiguous() {
+        val bareDigit = OcrTextBlock(id = 1, text = "2", bounds = OcrRect(790, 106, 810, 134))
+        val cornerCropSkip = OcrTextBlock(id = 2, text = "跳过 2", bounds = OcrRect(734, 106, 810, 134))
+        val huaweiAdBadge = OcrTextBlock(id = 3, text = "广告 华为", bounds = OcrRect(40, 1820, 180, 1860))
+
+        val subsumedDecision = engine.evaluate(
+            OcrScreenContext(
+                packageName = "com.huawei.music",
+                activityName = "com.huawei.music.PageActivity",
+                screenWidth = 887,
+                screenHeight = 1920,
+                textBlocks = listOf(bareDigit, cornerCropSkip, huaweiAdBadge),
+                shapeByBlockId = mapOf(2 to weakShape(ButtonShapeKind.NONE))
+            )
+        )
+        assertTrue("Expected TapTarget after subsuming overlapping bare digit, got $subsumedDecision", subsumedDecision is OcrMatchDecision.TapTarget)
+        val tap = subsumedDecision as OcrMatchDecision.TapTarget
+        assertEquals(2, tap.matchedBlockId)
+        assertEquals(cornerCropSkip.bounds.centerX, tap.tapX)
+        assertEquals(cornerCropSkip.bounds.centerY, tap.tapY)
+
+        // Two disjoint candidates ("跳过 2" top-right and "跳过 2" top-left) must still veto as ambiguous
+        val topLeftSkip = OcrTextBlock(id = 4, text = "跳过 2", bounds = OcrRect(40, 106, 120, 134))
+        val disjointDecision = engine.evaluate(
+            OcrScreenContext(
+                packageName = "com.huawei.music",
+                activityName = "com.huawei.music.PageActivity",
+                screenWidth = 887,
+                screenHeight = 1920,
+                textBlocks = listOf(cornerCropSkip, topLeftSkip, huaweiAdBadge),
+                shapeByBlockId = mapOf(
+                    2 to strongShape(ButtonShapeKind.PILL),
+                    4 to strongShape(ButtonShapeKind.PILL)
+                )
+            )
+        )
+        assertTrue("Expected NoAction for two disjoint skip candidates, got $disjointDecision", disjointDecision is OcrMatchDecision.NoAction)
+        assertEquals("ambiguous_multiple_candidates", (disjointDecision as OcrMatchDecision.NoAction).reason)
+    }
+
+    @Test
+    fun faintWhiteBackgroundPlainSkipInIsolatedTopRightCornerWithHuaweiAdBadgeMatches() {
+        val faintSkip = OcrTextBlock(id = 1, text = "跳过", bounds = OcrRect(900, 110, 1010, 160))
+        val huaweiAdBadge = OcrTextBlock(id = 2, text = "广告 华为", bounds = OcrRect(48, 2220, 210, 2270))
+        val faintShape = ButtonShapeEvidence(
+            shapeKind = ButtonShapeKind.NONE,
+            hasDistinctContainer = false,
+            contrastRatio = 1.08f,
+            interiorUniformity = 0.85f,
+            edgeContinuity = 0.20f
+        )
+        assertFalse(faintShape.isStrongButtonShape)
+
+        val decision = engine.evaluate(
+            context(
+                blocks = listOf(faintSkip, huaweiAdBadge),
+                shapes = mapOf(1 to faintShape),
+                packageName = "com.huawei.music",
+                activityName = "com.huawei.music.PageActivity"
+            )
+        )
+        assertTrue("Expected TapTarget for faint isolated top-right plain 跳过 with 广告 华为, got $decision", decision is OcrMatchDecision.TapTarget)
+        val tap = decision as OcrMatchDecision.TapTarget
+        assertEquals(1, tap.matchedBlockId)
+        assertEquals("OCR:跳过", tap.ruleLabel)
+        assertTrue(tap.evidenceTags.contains("blended_plain_skip"))
     }
 }

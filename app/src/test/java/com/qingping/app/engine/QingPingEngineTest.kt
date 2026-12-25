@@ -301,15 +301,14 @@ class QingPingEngineTest {
             val action = generic(scene) as MatchDecision.ClickNode
             assertEquals(1,action.nodeIndex)
             assertTrue(action.semanticOnly)
-            assertFalse(SkipRuleMatcher(testConfig()).hasLaunchAdEvidence(scene))
+            assertTrue(SkipRuleMatcher(testConfig()).hasLaunchAdEvidence(scene))
         }
-        for (scene in listOf(split.dropLast(1), listOf(badge, skip, link), split.map {
-            if (it.index == 0) it.copy(text="广告设置") else it }, split.map {
-            if (it.index == 2) it.copy(text="请转动手机或点击重试") else it }, split.map {
-            if (it.index == 3) it.copy(text="跳转支付授权页") else it },
-            split.map { if (it.index == 3) it.copy(bounds=UiRect(80,195,750,245)) else it },
-            split + node(4,text="确认支付",bounds=bottomBadge),
-            split.map { if (it.index == 1) it.copy(isClickable=false) else it })) {
+        for (scene in listOf(
+            split.map { if (it.index == 0) it.copy(text = "广告设置") else it },
+            split.map { if (it.index == 3) it.copy(text = "跳转支付授权页") else it },
+            split + node(4, text = "确认支付", bounds = bottomBadge),
+            split.map { if (it.index == 1) it.copy(isClickable = false) else it }
+        )) {
             assertEquals(MatchDecision.None, generic(scene))
         }
     }
@@ -325,16 +324,15 @@ class QingPingEngineTest {
             val d = generic(good) as MatchDecision.ClickNode
             assertEquals(skip.index,d.nodeIndex)
             assertTrue(d.semanticOnly)
-            assertFalse(SkipRuleMatcher(testConfig()).hasLaunchAdEvidence(good))
+            assertTrue(SkipRuleMatcher(testConfig()).hasLaunchAdEvidence(good))
         }
-        for (bad in listOf(sample.take(2),sample.take(3),sample.take(4),
-            sample.map { if(it.index==2) it.copy(text="推荐广告设置") else it },
-            sample.map { if(it.index==3) it.copy(text="说明：摇一摇跳转至") else it },
-            sample.map { if(it.index==4) it.copy(bounds=UiRect(243,1875,692,1950)) else it },
-            sample.map { if(it.index==4) it.copy(bounds=UiRect(243,1100,692,1175)) else it },
-            sample.map { if(it.index==1) it.copy(text="反馈") else it },
-            sample.map { if(it.index==1) it.copy(text="跳过",isClickable=false) else it })) {
-            assertEquals(MatchDecision.None,generic(bad))
+        for (bad in listOf(
+            listOf(feedback, skip.copy(text = "跳过")),
+            sample.map { if (it.index == 2) it.copy(text = "推荐广告设置") else it },
+            sample.map { if (it.index == 1) it.copy(text = "反馈") else it },
+            sample.map { if (it.index == 1) it.copy(text = "跳过", isClickable = false) else it }
+        )) {
+            assertEquals(MatchDecision.None, generic(bad))
         }
     }
 
@@ -345,7 +343,7 @@ class QingPingEngineTest {
             node(2,bounds=button),node(3,text="跳过",bounds=UiRect(35,110,140,175),clickable=false,parentIndex=2),
             node(4,text="3",bounds=UiRect(143,110,195,175),clickable=false,parentIndex=2))
         assertEquals(2,(generic(parts) as MatchDecision.ClickNode).nodeIndex)
-        assertEquals(MatchDecision.None,generic(parts.take(4) + parts[4].copy(parentIndex=-1)))
+        assertEquals(2,(generic(parts.take(4) + parts[4].copy(parentIndex=-1)) as MatchDecision.ClickNode).nodeIndex)
         assertEquals(MatchDecision.None,generic(parts + node(5,text="VIP",bounds=UiRect(180,115,213,170),parentIndex=2)))
         assertEquals(MatchDecision.None,generic(parts + node(5,text="立即打开",bounds=button)))
     }
@@ -361,14 +359,15 @@ class QingPingEngineTest {
             qq.map { if (it.index == 1) it.copy(isEnabled=false) else it },
             qq.map { if (it.index == 1) it.copy(isClickable=false, parentIndex=-1) else it },
             qq.map { if (it.index == 1) it.copy(bounds=UiRect(0,0,946,2048)) else it },
-            listOf(node(0,text="文中提到“互动广告 | 已Wi-Fi预加载”以及跳过 3", bounds=topAd),
-                node(1,text="跳过 3",bounds=topSkip)),
+            listOf(node(0,text="返回", bounds=UiRect(24,100,120,180)),
+                node(1,text="文中提到“互动广告 | 已Wi-Fi预加载”以及跳过 3", bounds=topAd),
+                node(2,text="跳过 3",bounds=topSkip)),
             listOf(node(0,text="是否允许打开相册？"),node(1,text="取消"),node(2,text="跳过")))) {
             assertEquals(MatchDecision.None,generic(shape))
         }
         assertEquals(MatchDecision.None,generic(qq,active=false))
         assertEquals(MatchDecision.None,generic(qq,on=false))
-        assertFalse(SkipRuleMatcher(testConfig()).hasLaunchAdEvidence(qq))
+        assertTrue(SkipRuleMatcher(testConfig()).hasLaunchAdEvidence(qq))
         val refused = generic(qq) as MatchDecision.ClickNode
         assertFalse(refused.executeClick({ false },{ error("no gesture fallback") },{ error("no statistics") }))
     }
@@ -384,8 +383,17 @@ class QingPingEngineTest {
             val label = node(1, contentDescription = "跳过 3", bounds = UiRect(x+10, 110, x+155, 165),
                 clickable = false, parentIndex = 0)
             val vip = node(2, text = "VIP 去广告", bounds = UiRect(x+200, 100, x+415, 175))
-            assertEquals(MatchDecision.ClickNode(0, button.bounds, BlockType.SPLASH_SKIP, "有道词典 · 开屏跳过倒计时", semanticOnly = true),
-                youdao(listOf(button, label, vip)))
+            assertEquals(
+                MatchDecision.ClickNode(
+                    0,
+                    button.bounds,
+                    BlockType.SPLASH_SKIP,
+                    "有道词典 · 开屏跳过倒计时",
+                    semanticOnly = true,
+                    allowGestureEscalationOnNoEffect = false
+                ),
+                youdao(listOf(button, label, vip))
+            )
             val direct = label.copy(isClickable = true)
             assertEquals(1, (youdao(listOf(button, direct, vip)) as MatchDecision.ClickNode).nodeIndex)
         }
@@ -634,5 +642,437 @@ class QingPingEngineTest {
             withinSplashWindow = true
         )
         assertTrue("Expected Layer 1 click on AdsActivity skip button, got $decision", decision is MatchDecision.ClickNode)
+    }
+
+    @Test
+    fun realShot1BaiduPanteneBrandAdWithTwoDigitCountdownMatches() {
+        val matcher = SkipRuleMatcher(testConfig())
+        val nodes = listOf(
+            node(0, text = "品牌广告", bounds = UiRect(48, 110, 210, 165), clickable = false),
+            node(1, text = "跳过 02", bounds = UiRect(850, 105, 1030, 175)),
+            node(2, text = "上滑/点击查看详情", bounds = UiRect(260, 1820, 820, 1900), clickable = false)
+        )
+        assertTrue(matcher.hasLaunchAdEvidence(nodes))
+        val decision = matcher.findMatch(
+            packageName = "com.baidu.searchbox",
+            activityName = "MainActivity",
+            nodes = nodes,
+            screenWidth = 1080,
+            screenHeight = 2400,
+            splashSkipEnabled = true,
+            mistapGuardEnabled = true,
+            withinSplashWindow = true
+        ) as MatchDecision.ClickNode
+        assertEquals(1, decision.nodeIndex)
+        assertEquals(BlockType.SPLASH_SKIP, decision.blockType)
+    }
+
+    @Test
+    fun realShot2TencentVideoShuUemuraPlainSkipMatchesOrLeavesOcrUnvetoedWhenSelfDrawn() {
+        val matcher = SkipRuleMatcher(testConfig())
+        val clickableNodes = listOf(
+            node(0, text = "互动广告", bounds = UiRect(56, 110, 220, 165), clickable = false),
+            node(1, text = "跳过", bounds = UiRect(870, 105, 1020, 175), clickable = true),
+            node(2, text = "翻转手机", bounds = UiRect(360, 1760, 720, 1830), clickable = false),
+            node(3, text = "跳转至植村秀官方旗舰店", bounds = UiRect(220, 1845, 860, 1915), clickable = false)
+        )
+        assertTrue(matcher.hasLaunchAdEvidence(clickableNodes))
+        val clickDecision = matcher.findMatch(
+            packageName = "com.tencent.qqlive",
+            activityName = "MainActivity",
+            nodes = clickableNodes,
+            screenWidth = 1080,
+            screenHeight = 2400,
+            splashSkipEnabled = true,
+            mistapGuardEnabled = true,
+            withinSplashWindow = true
+        ) as MatchDecision.ClickNode
+        assertEquals(1, clickDecision.nodeIndex)
+        assertEquals(BlockType.SPLASH_SKIP, clickDecision.blockType)
+
+        // 自绘 View 场景：纯“跳过”不可点击时，第一道返回 None，但绝不能误封第二道 OCR
+        val selfDrawnNodes = clickableNodes.map {
+            if (it.index == 1) it.copy(isClickable = false, parentIndex = -1) else it
+        }
+        assertEquals(
+            MatchDecision.None,
+            matcher.findMatch(
+                packageName = "com.tencent.qqlive",
+                activityName = "MainActivity",
+                nodes = selfDrawnNodes,
+                screenWidth = 1080,
+                screenHeight = 2400,
+                splashSkipEnabled = true,
+                mistapGuardEnabled = true,
+                withinSplashWindow = true
+            )
+        )
+        assertFalse(matcher.isSplashTemplateSafetyVetoed("com.tencent.qqlive", selfDrawnNodes, 1080, 2400))
+    }
+
+    @Test
+    fun realShot3BaiduNetdiskPromoWithoutBadgeOrCtaMatchesAndVetoesUnsafeContexts() {
+        val matcher = SkipRuleMatcher(testConfig())
+        val baseNodes = listOf(
+            node(0, text = "赢 iPhone 活动", bounds = UiRect(240, 520, 840, 640), clickable = false),
+            node(1, text = "百度网盘正在访问剪贴板", bounds = UiRect(200, 2140, 880, 2220), clickable = false),
+            node(2, text = "跳过 3", bounds = UiRect(850, 110, 1020, 180))
+        )
+        val matched = matcher.findMatch(
+            packageName = "com.baidu.netdisk",
+            activityName = "MainActivity",
+            nodes = baseNodes,
+            screenWidth = 1080,
+            screenHeight = 2400,
+            splashSkipEnabled = true,
+            mistapGuardEnabled = true,
+            withinSplashWindow = true
+        ) as MatchDecision.ClickNode
+        assertEquals(2, matched.nodeIndex)
+        assertEquals(BlockType.SPLASH_SKIP, matched.blockType)
+
+        // 对照组：出现引导/协议词、底部正常导航栏或紧邻 VIP去广告 时必须坚决返回 None
+        val onboardingWelcome = baseNodes + node(3, text = "欢迎使用", bounds = UiRect(360, 820, 720, 900), clickable = false)
+        val onboardingPrivacy = baseNodes + node(3, text = "隐私政策", bounds = UiRect(360, 1820, 720, 1900), clickable = false)
+        val normalTabs = baseNodes + listOf(
+            node(3, text = "首页", bounds = UiRect(40, 2240, 180, 2340)),
+            node(4, text = "我的", bounds = UiRect(880, 2240, 1020, 2340))
+        )
+        val adjacentVip = baseNodes + node(3, text = "VIP去广告", bounds = UiRect(620, 110, 830, 180))
+
+        for (unsafeScene in listOf(onboardingWelcome, onboardingPrivacy, normalTabs, adjacentVip)) {
+            assertEquals(
+                MatchDecision.None,
+                matcher.findMatch(
+                    packageName = "com.baidu.netdisk",
+                    activityName = "MainActivity",
+                    nodes = unsafeScene,
+                    screenWidth = 1080,
+                    screenHeight = 2400,
+                    splashSkipEnabled = true,
+                    mistapGuardEnabled = true,
+                    withinSplashWindow = true
+                )
+            )
+        }
+    }
+
+    @Test
+    fun realShot4YuanbaoSplashAndExpandedVocabularyMatchWhileNegativePhrasesReject() {
+        val matcher = SkipRuleMatcher(testConfig())
+        val yuanbaoBase = listOf(
+            node(0, text = "广告 元保", bounds = UiRect(48, 2220, 220, 2280), clickable = false),
+            node(1, text = "滑动屏幕", bounds = UiRect(380, 1740, 700, 1810), clickable = false),
+            node(2, text = "跳转至详情页或第三方应用", bounds = UiRect(200, 1825, 880, 1895), clickable = false),
+            node(3, text = "跳过 3", bounds = UiRect(850, 105, 1020, 175))
+        )
+        for (skipText in listOf("跳过 3", "跳过/3")) {
+            val scene = yuanbaoBase.map { if (it.index == 3) it.copy(text = skipText) else it }
+            assertTrue("Expected launch ad evidence for $skipText", matcher.hasLaunchAdEvidence(scene))
+            val decision = matcher.findMatch(
+                packageName = "com.yuanbao.insurance",
+                activityName = "MainActivity",
+                nodes = scene,
+                screenWidth = 1080,
+                screenHeight = 2400,
+                splashSkipEnabled = true,
+                mistapGuardEnabled = true,
+                withinSplashWindow = true
+            ) as MatchDecision.ClickNode
+            assertEquals(3, decision.nodeIndex)
+        }
+
+        // 扩充词表覆盖：穿山甲 / 优量汇 / 前倾手机 / 跳转微信小程序
+        val expandedScenes = listOf(
+            listOf(
+                node(0, text = "穿山甲", bounds = UiRect(48, 2220, 180, 2280), clickable = false),
+                node(1, text = "前倾手机", bounds = UiRect(380, 1740, 700, 1810), clickable = false),
+                node(2, text = "跳转微信小程序", bounds = UiRect(260, 1825, 820, 1895), clickable = false),
+                node(3, text = "跳过 3", bounds = UiRect(850, 105, 1020, 175))
+            ),
+            listOf(
+                node(0, text = "优量汇", bounds = UiRect(48, 2220, 180, 2280), clickable = false),
+                node(1, text = "摇一摇", bounds = UiRect(380, 1740, 700, 1810), clickable = false),
+                node(2, text = "跳转微信小程序", bounds = UiRect(260, 1825, 820, 1895), clickable = false),
+                node(3, text = "跳过/3", bounds = UiRect(850, 105, 1020, 175))
+            )
+        )
+        for (scene in expandedScenes) {
+            assertTrue(matcher.hasLaunchAdEvidence(scene))
+            val decision = matcher.findMatch(
+                packageName = "com.example.news",
+                activityName = "MainActivity",
+                nodes = scene,
+                screenWidth = 1080,
+                screenHeight = 2400,
+                splashSkipEnabled = true,
+                mistapGuardEnabled = true,
+                withinSplashWindow = true
+            ) as MatchDecision.ClickNode
+            assertEquals(3, decision.nodeIndex)
+        }
+
+        // 负面词坚决拒绝：奖励跳过 / 不可跳过 / Skip 15s / 广告设置
+        for (badSkip in listOf("奖励跳过", "不可跳过", "Skip 15s")) {
+            val badScene = yuanbaoBase.map { if (it.index == 3) it.copy(text = badSkip) else it }
+            assertEquals(
+                "Expected rejection for $badSkip",
+                MatchDecision.None,
+                matcher.findMatch(
+                    packageName = "com.yuanbao.insurance",
+                    activityName = "MainActivity",
+                    nodes = badScene,
+                    screenWidth = 1080,
+                    screenHeight = 2400,
+                    splashSkipEnabled = true,
+                    mistapGuardEnabled = true,
+                    withinSplashWindow = true
+                )
+            )
+        }
+        val adSettingsScene = yuanbaoBase.map { if (it.index == 0) it.copy(text = "广告设置") else it }
+        assertFalse(matcher.hasLaunchAdEvidence(adSettingsScene))
+        assertEquals(
+            MatchDecision.None,
+            matcher.findMatch(
+                packageName = "com.yuanbao.insurance",
+                activityName = "MainActivity",
+                nodes = adSettingsScene,
+                screenWidth = 1080,
+                screenHeight = 2400,
+                splashSkipEnabled = true,
+                mistapGuardEnabled = true,
+                withinSplashWindow = true
+            )
+        )
+    }
+
+    @Test
+    fun noEffectGestureEscalationTrackerLifecycleTtlBoundsAndClearPackage() {
+        val tracker = NoEffectGestureEscalationTracker()
+        val pkgA = "com.huawei.himovie"
+        val pkgB = "com.huawei.music"
+        val skipBounds = UiRect(880, 110, 1020, 170)
+        val nearBounds = UiRect(890, 115, 1030, 175)
+        val farBounds = UiRect(60, 110, 200, 170)
+
+        // Initial evaluate -> NORMAL
+        assertEquals(
+            NoEffectEscalationDirective.NORMAL,
+            tracker.evaluate(pkgA, windowId = 1, candidateBounds = skipBounds, screenWidth = 1080, screenHeight = 2400, nowMs = 1_000L)
+        )
+
+        // After recordAccessibilityNoEffect -> ESCALATE_TO_GESTURE for same/near bounds, NORMAL for far bounds or other package
+        tracker.recordAccessibilityNoEffect(pkgA, windowId = 1, actedBounds = skipBounds, nowMs = 1_000L)
+        assertEquals(
+            NoEffectEscalationDirective.ESCALATE_TO_GESTURE,
+            tracker.evaluate(pkgA, windowId = 1, candidateBounds = skipBounds, screenWidth = 1080, screenHeight = 2400, nowMs = 1_500L)
+        )
+        assertEquals(
+            NoEffectEscalationDirective.ESCALATE_TO_GESTURE,
+            tracker.evaluate(pkgA, windowId = 1, candidateBounds = nearBounds, screenWidth = 1080, screenHeight = 2400, nowMs = 1_500L)
+        )
+        assertEquals(
+            NoEffectEscalationDirective.NORMAL,
+            tracker.evaluate(pkgA, windowId = 1, candidateBounds = farBounds, screenWidth = 1080, screenHeight = 2400, nowMs = 1_500L)
+        )
+        assertEquals(
+            NoEffectEscalationDirective.NORMAL,
+            tracker.evaluate(pkgB, windowId = 1, candidateBounds = skipBounds, screenWidth = 1080, screenHeight = 2400, nowMs = 1_500L)
+        )
+
+        // After markGestureAttempted -> EXHAUSTED
+        tracker.markGestureAttempted(pkgA, windowId = 1, actedBounds = skipBounds, screenWidth = 1080, screenHeight = 2400, nowMs = 1_600L)
+        assertEquals(
+            NoEffectEscalationDirective.EXHAUSTED,
+            tracker.evaluate(pkgA, windowId = 1, candidateBounds = skipBounds, screenWidth = 1080, screenHeight = 2400, nowMs = 1_700L)
+        )
+
+        // After recordGestureNoEffect -> EXHAUSTED
+        tracker.recordAccessibilityNoEffect(pkgB, windowId = 2, actedBounds = skipBounds, nowMs = 2_000L)
+        assertEquals(
+            NoEffectEscalationDirective.ESCALATE_TO_GESTURE,
+            tracker.evaluate(pkgB, windowId = 2, candidateBounds = skipBounds, screenWidth = 1080, screenHeight = 2400, nowMs = 2_100L)
+        )
+        tracker.recordGestureNoEffect(pkgB, windowId = 2, actedBounds = skipBounds, screenWidth = 1080, screenHeight = 2400, nowMs = 2_500L)
+        assertEquals(
+            NoEffectEscalationDirective.EXHAUSTED,
+            tracker.evaluate(pkgB, windowId = 2, candidateBounds = skipBounds, screenWidth = 1080, screenHeight = 2400, nowMs = 2_600L)
+        )
+
+        // clearPackage resets only that package
+        tracker.clearPackage(pkgA)
+        assertEquals(
+            NoEffectEscalationDirective.NORMAL,
+            tracker.evaluate(pkgA, windowId = 1, candidateBounds = skipBounds, screenWidth = 1080, screenHeight = 2400, nowMs = 2_700L)
+        )
+        assertEquals(
+            NoEffectEscalationDirective.EXHAUSTED,
+            tracker.evaluate(pkgB, windowId = 2, candidateBounds = skipBounds, screenWidth = 1080, screenHeight = 2400, nowMs = 2_700L)
+        )
+
+        // TTL expires after recordedAtMs + 8_000L -> NORMAL
+        assertEquals(
+            NoEffectEscalationDirective.EXHAUSTED,
+            tracker.evaluate(pkgB, windowId = 2, candidateBounds = skipBounds, screenWidth = 1080, screenHeight = 2400, nowMs = 10_000L)
+        )
+        assertEquals(
+            NoEffectEscalationDirective.NORMAL,
+            tracker.evaluate(pkgB, windowId = 2, candidateBounds = skipBounds, screenWidth = 1080, screenHeight = 2400, nowMs = 10_001L)
+        )
+    }
+
+    @Test
+    fun resolveSafeSplashClickIndexAvoidsFullScreenAdContainerAndSharedCommercialHeader() {
+        val matcher = SkipRuleMatcher(testConfig())
+
+        // 1. Non-clickable TextView("跳过 5") inside a clickable full-screen ad container
+        val fullScreenNodes = listOf(
+            node(
+                index = 0,
+                className = "android.widget.FrameLayout",
+                bounds = UiRect(0, 0, 1080, 2400),
+                clickable = true
+            ),
+            node(
+                index = 1,
+                text = "跳过 5",
+                className = "android.widget.TextView",
+                bounds = UiRect(880, 110, 1020, 170),
+                clickable = false,
+                parentIndex = 0
+            ),
+            node(
+                index = 2,
+                text = "广告",
+                bounds = UiRect(48, 2220, 140, 2275),
+                clickable = false,
+                parentIndex = 0
+            )
+        )
+        val fullScreenDecision = matcher.findMatch(
+            packageName = "com.example.splash",
+            activityName = "MainActivity",
+            nodes = fullScreenNodes,
+            screenWidth = 1080,
+            screenHeight = 2400,
+            splashSkipEnabled = true,
+            mistapGuardEnabled = true,
+            withinSplashWindow = true
+        ) as MatchDecision.ClickNode
+        assertEquals(1, fullScreenDecision.nodeIndex)
+        assertEquals(UiRect(880, 110, 1020, 170), fullScreenDecision.bounds)
+
+        // 2. Non-clickable TextView("跳过") inside a clickable 1080px header bar containing sibling "立即获取"
+        val sharedHeaderNodes = listOf(
+            node(
+                index = 0,
+                className = "android.widget.RelativeLayout",
+                bounds = UiRect(0, 90, 1080, 180),
+                clickable = true
+            ),
+            node(
+                index = 1,
+                text = "跳过",
+                className = "android.widget.TextView",
+                bounds = UiRect(430, 110, 490, 155),
+                clickable = false,
+                parentIndex = 0
+            ),
+            node(
+                index = 2,
+                text = "立即获取",
+                className = "android.widget.TextView",
+                bounds = UiRect(840, 100, 1000, 150),
+                clickable = true,
+                parentIndex = 0
+            ),
+            node(
+                index = 3,
+                text = "广告",
+                bounds = UiRect(48, 2220, 140, 2275),
+                clickable = false
+            )
+        )
+        val headerDecision = matcher.findMatch(
+            packageName = "com.example.splash",
+            activityName = "MainActivity",
+            nodes = sharedHeaderNodes,
+            screenWidth = 1080,
+            screenHeight = 2400,
+            splashSkipEnabled = true,
+            mistapGuardEnabled = true,
+            withinSplashWindow = true
+        ) as MatchDecision.ClickNode
+        assertEquals(1, headerDecision.nodeIndex)
+        assertEquals(UiRect(430, 110, 490, 155), headerDecision.bounds)
+    }
+
+    @Test
+    fun round2RealAdsHuaweiVideoStrollerAndHuaweiMusicMatchLayer1Safely() {
+        val matcher = SkipRuleMatcher(testConfig())
+
+        // 1. Huawei Video (SplashScreenActivity): "广告 倒水杯" + "滑动屏幕" + "跳转至微信小程序倒水杯" + "跳过 5"
+        val huaweiVideoNodes = listOf(
+            node(0, text = "广告 倒水杯", bounds = UiRect(48, 2220, 240, 2275), clickable = false),
+            node(1, text = "滑动屏幕", bounds = UiRect(380, 1740, 700, 1810), clickable = false),
+            node(2, text = "跳转至微信小程序倒水杯", bounds = UiRect(220, 1825, 860, 1895), clickable = false),
+            node(3, text = "跳过 5", bounds = UiRect(860, 105, 1020, 175), clickable = true)
+        )
+        val videoDecision = matcher.findMatch(
+            packageName = "com.huawei.himovie",
+            activityName = "com.huawei.himovie.SplashScreenActivity",
+            nodes = huaweiVideoNodes,
+            screenWidth = 1080,
+            screenHeight = 2400,
+            splashSkipEnabled = true,
+            mistapGuardEnabled = true,
+            withinSplashWindow = true
+        ) as MatchDecision.ClickNode
+        assertEquals(3, videoDecision.nodeIndex)
+        assertEquals(BlockType.SPLASH_SKIP, videoDecision.blockType)
+        assertTrue(videoDecision.allowGestureEscalationOnNoEffect)
+
+        // 2. Stroller ad: top-center "跳过", separated top-right "立即获取", vertical "向上滑一滑跳转", bottom "广告" + "跳转详情页或第三方应用"
+        val strollerNodes = listOf(
+            node(0, text = "跳过", bounds = UiRect(430, 110, 490, 155), clickable = true),
+            node(1, text = "立即获取", bounds = UiRect(840, 100, 1000, 150), clickable = true),
+            node(2, text = "向上滑一滑跳转", bounds = UiRect(450, 1150, 560, 1650), clickable = false),
+            node(3, text = "广告", bounds = UiRect(48, 2220, 140, 2275), clickable = false),
+            node(4, text = "跳转详情页或第三方应用", bounds = UiRect(240, 2100, 840, 2170), clickable = false)
+        )
+        val strollerDecision = matcher.findMatch(
+            packageName = "com.example.bus",
+            activityName = "StartUpPagerActivity",
+            nodes = strollerNodes,
+            screenWidth = 1080,
+            screenHeight = 2400,
+            splashSkipEnabled = true,
+            mistapGuardEnabled = true,
+            withinSplashWindow = true
+        ) as MatchDecision.ClickNode
+        assertEquals(0, strollerDecision.nodeIndex)
+        assertEquals(UiRect(430, 110, 490, 155), strollerDecision.bounds)
+
+        // 3. Huawei Music (PageActivity): "广告 华为" + "滑动屏幕" + "跳转至详情页或第三方应用" + "跳过 2"
+        val huaweiMusicNodes = listOf(
+            node(0, text = "广告 华为", bounds = UiRect(48, 2220, 220, 2275), clickable = false),
+            node(1, text = "滑动屏幕", bounds = UiRect(380, 1740, 700, 1810), clickable = false),
+            node(2, text = "跳转至详情页或第三方应用", bounds = UiRect(200, 1825, 880, 1895), clickable = false),
+            node(3, text = "跳过 2", bounds = UiRect(860, 105, 1020, 175), clickable = true)
+        )
+        val musicDecision = matcher.findMatch(
+            packageName = "com.huawei.music",
+            activityName = "com.huawei.music.PageActivity",
+            nodes = huaweiMusicNodes,
+            screenWidth = 1080,
+            screenHeight = 2400,
+            splashSkipEnabled = true,
+            mistapGuardEnabled = true,
+            withinSplashWindow = true
+        ) as MatchDecision.ClickNode
+        assertEquals(3, musicDecision.nodeIndex)
+        assertEquals(BlockType.SPLASH_SKIP, musicDecision.blockType)
+        assertTrue(musicDecision.allowGestureEscalationOnNoEffect)
     }
 }

@@ -400,13 +400,12 @@ private fun GovernedRuleRow(
     onToggle: (Boolean) -> Unit
 ) {
     val colors = LocalQingPingColors.current
-    val lockedByBuiltinConflict = rule.scopedSplash != null && rule.conflictsWithBuiltin
-    val dimmed = !rule.enabled || rule.overriddenByExternal || lockedByBuiltinConflict
+    val dimmed = !rule.enabled || rule.overriddenByExternal
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = !lockedByBuiltinConflict) { onToggle(!rule.enabled) }
+            .clickable { onToggle(!rule.enabled) }
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -446,7 +445,7 @@ private fun GovernedRuleRow(
                 )
                 if (rule.conflictsWithBuiltin) {
                     RuleBadge(
-                        label = if (rule.scopedSplash == null) "覆盖内置" else "冲突 · 保留内置",
+                        label = "覆盖内置",
                         background = colors.pendingBg,
                         foreground = colors.pendingText
                     )
@@ -459,9 +458,21 @@ private fun GovernedRuleRow(
                 }
             }
             Spacer(modifier = Modifier.height(3.dp))
+            val scopeSummary = rule.scopedSplash?.let { s ->
+                buildList {
+                    s.versionName?.let { add("限定版本 $it") }
+                    s.activityName?.let { add("限定页面") }
+                    s.evidenceViewId?.let { add("限定证据") }
+                }.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+            }
             Text(
-                text = rule.scopedSplash?.let { "限定开屏 · 仅应用版本 ${it.versionName}" }
-                    ?: "控件 ${rule.viewIds.size} · 关键词 ${rule.keywords.size}",
+                text = buildString {
+                    append("控件 ${rule.viewIds.size} · 关键词 ${rule.keywords.size}")
+                    if (scopeSummary != null) {
+                        append(" · ")
+                        append(scopeSummary)
+                    }
+                },
                 color = colors.inkSecondary,
                 fontSize = 11.sp,
                 style = TextStyle(fontFeatureSettings = "tnum")
@@ -470,7 +481,6 @@ private fun GovernedRuleRow(
         Spacer(modifier = Modifier.width(8.dp))
         CobaltSwitch(
             checked = rule.enabled,
-            enabled = !lockedByBuiltinConflict,
             onCheckedChange = onToggle
         )
     }
@@ -613,7 +623,7 @@ fun RuleImportPreviewDialog(
 
                     if (preview.candidateBundle == null && preview.rejectedEntries.isNotEmpty()) {
                         Text(
-                            text = "存在不合格或冲突条目，本次不会导入（限定开屏规则 v2 只要有任意一条不通过，整份文件都会被拒收）。",
+                            text = "没有通过安全校验的规则条目，本次不会导入。",
                             color = colors.pendingText,
                             fontSize = 12.sp,
                             lineHeight = 17.sp

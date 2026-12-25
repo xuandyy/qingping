@@ -14,7 +14,8 @@ data class PendingActionSnapshot(
     val ruleSource: RuleSource,
     val actedBounds: UiRect?,
     val wasOcr: Boolean,
-    val actionElapsedMs: Long
+    val actionElapsedMs: Long,
+    val usedAccessibilityClick: Boolean = false
 )
 
 data class PostActionObservation(
