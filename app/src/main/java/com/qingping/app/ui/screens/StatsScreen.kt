@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,7 +46,9 @@ import com.qingping.app.data.InstalledAppResolver
 import com.qingping.app.model.AppBlockStat
 import com.qingping.app.model.BlockEvent
 import com.qingping.app.model.BlockType
+import com.qingping.app.model.RuleSource
 import com.qingping.app.model.StatsRange
+import com.qingping.app.model.VerificationOutcome
 import com.qingping.app.ui.MainUiState
 import com.qingping.app.ui.components.AppIconBox
 import com.qingping.app.ui.components.HairlineDivider
@@ -340,8 +344,13 @@ private fun AppStatRow(
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(2.dp))
+            val detailSummary = if (stat.unconfirmedCount > 0) {
+                "开屏 ${stat.splashCount} · 误触 ${stat.mistapCount} · 未生效 ${stat.unconfirmedCount}"
+            } else {
+                "开屏 ${stat.splashCount} · 误触 ${stat.mistapCount}"
+            }
             Text(
-                text = "开屏 ${stat.splashCount} · 误触 ${stat.mistapCount}",
+                text = detailSummary,
                 color = colors.inkSecondary,
                 fontSize = 12.sp,
                 style = TextStyle(fontFeatureSettings = "tnum")
@@ -358,7 +367,7 @@ private fun AppStatRow(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun AppStatDetailSheet(
     stat: AppBlockStat,
@@ -476,6 +485,13 @@ private fun AppStatDetailSheet(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium
             )
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = "主统计仅计入已确认拦截；未生效与疑似误点仅保留在此供排查",
+                color = colors.inkTertiary,
+                fontSize = 11.sp,
+                lineHeight = 15.sp
+            )
             Spacer(modifier = Modifier.height(8.dp))
 
             val loaded = recentEvents
@@ -516,6 +532,14 @@ private fun AppStatDetailSheet(
                                 BlockType.DIALOG_CANCEL, BlockType.MISTAP_PULLBACK ->
                                     colors.pendingBg to colors.pendingText
                             }
+                            val (outcomeBg, outcomeFg) = when (event.verificationOutcome) {
+                                VerificationOutcome.CONFIRMED_SKIPPED -> colors.cobaltSoft to colors.cobalt
+                                VerificationOutcome.LEGACY, VerificationOutcome.UNVERIFIED ->
+                                    colors.subtleBlock to colors.inkSecondary
+                                VerificationOutcome.NO_EFFECT -> colors.pendingBg to colors.pendingText
+                                VerificationOutcome.SUSPECTED_MISCLICK ->
+                                    colors.danger.copy(alpha = 0.14f) to colors.danger
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -524,18 +548,56 @@ private fun AppStatDetailSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(badgeBg)
-                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Text(
-                                            text = event.blockType.displayName,
-                                            color = badgeFg,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(badgeBg)
+                                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = event.blockType.displayName,
+                                                color = badgeFg,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                        if (event.ruleSource == RuleSource.EXTERNAL) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(colors.cobaltSoft)
+                                                    .border(
+                                                        0.5.dp,
+                                                        colors.cobalt.copy(alpha = 0.30f),
+                                                        RoundedCornerShape(6.dp)
+                                                    )
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = "外部规则",
+                                                    color = colors.cobalt,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(outcomeBg)
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = event.verificationOutcome.displayName,
+                                                color = outcomeFg,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
                                     }
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(

@@ -100,7 +100,8 @@ data class OcrScreenContext(
     val shapeByBlockId: Map<Int, ButtonShapeEvidence> = emptyMap(),
     val hasAccessibilityAdEvidence: Boolean = false,
     val isAdActivity: Boolean = false,
-    val hasProtectedAccessibilityNode: Boolean = false
+    val hasProtectedAccessibilityNode: Boolean = false,
+    val isMiniProgramHost: Boolean = false
 )
 
 sealed interface OcrMatchDecision {

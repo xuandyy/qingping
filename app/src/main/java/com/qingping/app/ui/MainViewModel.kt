@@ -1,11 +1,17 @@
 package com.qingping.app.ui
 
 import android.app.Application
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.qingping.app.BuildConfig
 import com.qingping.app.QingPingApp
 import com.qingping.app.data.InstalledAppResolver
+import com.qingping.app.engine.SkipRuleConfig
+import com.qingping.app.engine.rules.MergedRuleState
+import com.qingping.app.engine.rules.RuleImportPreview
 import com.qingping.app.model.AppBlockStat
 import com.qingping.app.model.AppConfig
 import com.qingping.app.model.BlockEvent
@@ -33,6 +39,18 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+
+private val EmptySkipRuleConfig = SkipRuleConfig(
+    version = 2,
+    globalSkipKeywords = emptyList(),
+    excludedSkipPhrases = emptyList(),
+    jumpDialogHints = emptyList(),
+    jumpDialogSafeTargetHints = emptyList(),
+    jumpDialogCancelLabels = emptyList(),
+    defaultSafeBridgePackages = emptySet(),
+    appRulesByPackage = emptyMap()
+)
 
 data class MainUiState(
     val config: AppConfig = AppConfig(),
@@ -48,7 +66,10 @@ data class MainUiState(
     val whitelistPreviewNames: List<String> = emptyList(),
     val installedApps: List<InstalledAppInfo> = emptyList(),
     val installedAppsLoaded: Boolean = false,
-    val splashRuleCount: Int = 0
+    val splashRuleCount: Int = 0,
+    val ruleState: MergedRuleState = MergedRuleState(EmptySkipRuleConfig, emptyList(), 0, 0, 0, 0, 0),
+    val diagnosticCount: Int = 0,
+    val pendingImportPreview: RuleImportPreview? = null
 )
 
 private data class InstalledSnapshot(
@@ -65,6 +86,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedRange = MutableStateFlow(StatsRange.ALL)
     private val _refreshTick = MutableStateFlow(0L)
     private val _installed = MutableStateFlow(InstalledSnapshot(emptyList(), false))
+    private val _pendingImportPreview = MutableStateFlow<RuleImportPreview?>(null)
     private val _statusMessage = MutableSharedFlow<String>(
         replay = 0,
         extraBufferCapacity = 8,
@@ -80,7 +102,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         MainUiState(
             config = repo.config.value,
             keepAlive = inspectKeepAlive(repo.config.value),
-            splashRuleCount = repo.ruleConfig.splashRuleCount
+            splashRuleCount = repo.mergedRuleState.value.activeCount,
+            ruleState = repo.mergedRuleState.value
         )
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -123,11 +146,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ) { running, change, screenshotCapable, healing ->
                 Pair(Triple(running, change, screenshotCapable), healing)
             }
-            combine(coreFlow, _installed, repo.writeIssue, serviceStatus) { core, installed, issue, _ ->
-                Triple(core, installed, issue)
-            }.collect { (core, installed, writeIssue) ->
+
+            val governanceFlow = combine(
+                repo.mergedRuleState,
+                repo.diagnosticVersion,
+                _pendingImportPreview
+            ) { ruleState, _, pendingPreview ->
+                Pair(ruleState, pendingPreview)
+            }
+
+            combine(
+                coreFlow,
+                _installed,
+                repo.writeIssue,
+                serviceStatus,
+                governanceFlow
+            ) { core, installed, issue, _, governance ->
+                Triple(Pair(core, installed), issue, governance)
+            }.collect { (coreAndInstalled, writeIssue, governance) ->
+                val (core, installed) = coreAndInstalled
                 val (config, range) = core
+                val (ruleState, pendingPreview) = governance
                 val keepAlive = inspectKeepAlive(config)
+                val diagCount = try {
+                    withContext(Dispatchers.IO) { repo.getDiagnosticCount() }
+                } catch (_: android.database.SQLException) {
+                    _uiState.value.diagnosticCount
+                }
                 val read = try { withContext(Dispatchers.IO) {
                     val now = System.currentTimeMillis()
                     Triple(
@@ -137,7 +182,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 } } catch (_: android.database.SQLException) { null }
                 if (read == null) {
-                    _uiState.update { it.copy(config = config, keepAlive = keepAlive, statsReadIssue = true, statsWriteIssue = writeIssue) }
+                    _uiState.update {
+                        it.copy(
+                            config = config,
+                            keepAlive = keepAlive,
+                            statsReadIssue = true,
+                            statsWriteIssue = writeIssue,
+                            ruleState = ruleState,
+                            splashRuleCount = ruleState.activeCount,
+                            diagnosticCount = diagCount,
+                            pendingImportPreview = pendingPreview
+                        )
+                    }
                     return@collect
                 }
                 val (summary, stats, whitelistNames) = read
@@ -164,7 +220,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     whitelistPreviewNames = whitelistNames,
                     installedApps = installed.apps,
                     installedAppsLoaded = installed.loaded,
-                    splashRuleCount = repo.ruleConfig.splashRuleCount
+                    splashRuleCount = ruleState.activeCount,
+                    ruleState = ruleState,
+                    diagnosticCount = diagCount,
+                    pendingImportPreview = pendingPreview
                 )
             }
         }
@@ -347,6 +406,178 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return if (enabled) "已开启开屏广告自动跳过" else "已关闭开屏广告自动跳过"
     }
 
+    fun setWarmResumeSkipEnabled(enabled: Boolean): String {
+        repo.updateConfig { it.copy(warmResumeSkipEnabled = enabled) }
+        return if (enabled) "已开启后台切回广告跳过" else "已关闭后台切回广告跳过"
+    }
+
+    fun setMiniProgramOcrEnabled(enabled: Boolean): String {
+        repo.updateConfig { it.copy(miniProgramOcrEnabled = enabled) }
+        return if (enabled) "已开启微信/支付宝小程序开屏补查" else "已关闭小程序开屏补查"
+    }
+
+    fun setRuleEnabled(ruleKey: String, enabled: Boolean): String {
+        repo.setRuleEnabled(ruleKey, enabled)
+        return if (enabled) "已启用该规则" else "已禁用该规则"
+    }
+
+    fun clearExternalRules(): String {
+        val cleared = repo.clearExternalRules()
+        return if (cleared) "已清空外部规则" else "当前没有外部规则可清空"
+    }
+
+    fun resetRuleGovernance(): String {
+        repo.resetRuleGovernance()
+        return "已恢复默认规则配置"
+    }
+
+    fun previewExternalRuleFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val preview = withContext(Dispatchers.IO) {
+                val displayName = resolveDisplayName(uri)
+                try {
+                    val stream = appContext.contentResolver.openInputStream(uri)
+                    if (stream == null) {
+                        return@withContext RuleImportPreview(
+                            bundleName = displayName,
+                            bundleVersion = "",
+                            acceptedCount = 0,
+                            rejectedEntries = emptyList(),
+                            conflictingPackages = emptyList(),
+                            candidateBundle = null,
+                            fatalError = "无法读取所选文件，请确认文件未被移动或删除"
+                        )
+                    }
+                    val bytes = stream.use { input ->
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var total = 0
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            total += read
+                            if (total > MAX_EXTERNAL_RULE_READ_BYTES) {
+                                return@withContext RuleImportPreview(
+                                    bundleName = displayName,
+                                    bundleVersion = "",
+                                    acceptedCount = 0,
+                                    rejectedEntries = emptyList(),
+                                    conflictingPackages = emptyList(),
+                                    candidateBundle = null,
+                                    fatalError = "文件超出大小限制（上限 1 MB），仅支持导入清屏原生 JSON 规则包"
+                                )
+                            }
+                            out.write(buf, 0, read)
+                        }
+                        out.toByteArray()
+                    }
+                    val rawJson = String(bytes, Charsets.UTF_8)
+                    repo.previewExternalRuleImport(rawJson, displayName)
+                } catch (_: Exception) {
+                    RuleImportPreview(
+                        bundleName = displayName,
+                        bundleVersion = "",
+                        acceptedCount = 0,
+                        rejectedEntries = emptyList(),
+                        conflictingPackages = emptyList(),
+                        candidateBundle = null,
+                        fatalError = "读取规则文件失败，请确认选择的是有效的 UTF-8 JSON 文件"
+                    )
+                }
+            }
+            _pendingImportPreview.value = preview
+        }
+    }
+
+    fun dismissImportPreview() {
+        _pendingImportPreview.value = null
+    }
+
+    fun confirmExternalRuleImport() {
+        val preview = _pendingImportPreview.value ?: return
+        val bundle = preview.candidateBundle ?: run {
+            _pendingImportPreview.value = null
+            return
+        }
+        _pendingImportPreview.value = null
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                repo.commitExternalRuleImport(bundle)
+            }
+            emitStatusMessage(
+                if (saved) {
+                    "已导入外部规则（${bundle.rules.size} 条）"
+                } else {
+                    "外部规则写入失败，请检查本机可用空间后重试"
+                }
+            )
+        }
+    }
+
+    fun exportDiagnosticLogToUri(uri: Uri) {
+        val keepAlive = _uiState.value.keepAlive
+        viewModelScope.launch {
+            val exported = withContext(Dispatchers.IO) {
+                try {
+                    val json = repo.buildDiagnosticExportJson(
+                        keepAlive = keepAlive,
+                        appVersionName = BuildConfig.VERSION_NAME,
+                        appVersionCode = BuildConfig.VERSION_CODE
+                    )
+                    val out = appContext.contentResolver.openOutputStream(uri, "wt")
+                        ?: appContext.contentResolver.openOutputStream(uri)
+                        ?: return@withContext false
+                    out.use { stream ->
+                        stream.write(json.toByteArray(Charsets.UTF_8))
+                        stream.flush()
+                    }
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            emitStatusMessage(
+                if (exported) "已导出脱敏诊断日志" else "导出脱敏诊断日志失败，请重试"
+            )
+        }
+    }
+
+    fun clearDiagnosticLogs() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                repo.clearDiagnostics()
+            }
+            emitStatusMessage("已清空本地脱敏诊断日志")
+        }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String {
+        val fallback = "外部规则包"
+        return try {
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val name = if (idx >= 0) cursor.getString(idx)?.trim() else null
+                    if (!name.isNullOrBlank()) {
+                        name.removeSuffix(".json").ifBlank { name }
+                    } else {
+                        fallback
+                    }
+                } else {
+                    fallback
+                }
+            } ?: fallback
+        } catch (_: Exception) {
+            fallback
+        }
+    }
+
     fun setOcrFallbackEnabled(enabled: Boolean, consentAccepted: Boolean): String {
         val updated = repo.setOcrFallbackEnabled(enabled = enabled, consentAccepted = consentAccepted)
         refreshStatus()
@@ -429,5 +660,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             GuardianForegroundService.sync(appContext, allowStartNew = false)
             onDone("已清空全部拦截统计")
         }
+    }
+
+    companion object {
+        private const val MAX_EXTERNAL_RULE_READ_BYTES = 1_153_434 // ~1.1 MB 硬上限防止 OOM
     }
 }

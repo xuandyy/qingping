@@ -25,7 +25,10 @@ class QingPingPrefs(context: Context) {
             autoStartConfirmed = prefs.getBoolean(KEY_AUTO_START_CONFIRMED, false),
             whitelistPackages = prefs.getStringSet(KEY_WHITELIST, emptySet())?.toSet() ?: emptySet(),
             ocrFallbackEnabled = ocrFallbackEnabled,
-            ocrConsentAccepted = ocrConsentAccepted
+            ocrConsentAccepted = ocrConsentAccepted,
+            warmResumeSkipEnabled = prefs.getBoolean(KEY_WARM_RESUME_SKIP_ENABLED, true),
+            miniProgramOcrEnabled = prefs.getBoolean(KEY_MINI_PROGRAM_OCR_ENABLED, true),
+            disabledRuleKeys = prefs.getStringSet(KEY_DISABLED_RULE_KEYS, emptySet())?.toSet() ?: emptySet()
         )
     }
 
@@ -34,7 +37,8 @@ class QingPingPrefs(context: Context) {
         val raw = transform(_config.value)
         val updated = raw.copy(
             mistapWindowSeconds = raw.mistapWindowSeconds.coerceIn(2, 8),
-            ocrFallbackEnabled = raw.ocrConsentAccepted && raw.ocrFallbackEnabled
+            ocrFallbackEnabled = raw.ocrConsentAccepted && raw.ocrFallbackEnabled,
+            disabledRuleKeys = raw.disabledRuleKeys.toSet()
         )
         prefs.edit()
             .putBoolean(KEY_MASTER_ENABLED, updated.masterEnabled)
@@ -47,6 +51,9 @@ class QingPingPrefs(context: Context) {
             .putStringSet(KEY_WHITELIST, updated.whitelistPackages.toSet())
             .putBoolean(KEY_OCR_FALLBACK_ENABLED, updated.ocrFallbackEnabled)
             .putBoolean(KEY_OCR_CONSENT_ACCEPTED, updated.ocrConsentAccepted)
+            .putBoolean(KEY_WARM_RESUME_SKIP_ENABLED, updated.warmResumeSkipEnabled)
+            .putBoolean(KEY_MINI_PROGRAM_OCR_ENABLED, updated.miniProgramOcrEnabled)
+            .putStringSet(KEY_DISABLED_RULE_KEYS, updated.disabledRuleKeys.toSet())
             .apply()
         _config.value = updated
         return updated
@@ -63,5 +70,8 @@ class QingPingPrefs(context: Context) {
         private const val KEY_WHITELIST = "whitelist_packages"
         private const val KEY_OCR_FALLBACK_ENABLED = "ocr_fallback_enabled"
         private const val KEY_OCR_CONSENT_ACCEPTED = "ocr_consent_accepted"
+        private const val KEY_WARM_RESUME_SKIP_ENABLED = "warm_resume_skip_enabled"
+        private const val KEY_MINI_PROGRAM_OCR_ENABLED = "mini_program_ocr_enabled"
+        private const val KEY_DISABLED_RULE_KEYS = "disabled_rule_keys"
     }
 }

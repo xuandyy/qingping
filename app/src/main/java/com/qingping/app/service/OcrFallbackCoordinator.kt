@@ -12,6 +12,7 @@ import com.qingping.app.engine.ocr.OcrSkipDecisionEngine
 import com.qingping.app.engine.ocr.ScheduleDecision
 import com.qingping.app.ocr.AccessibilityScreenCapture
 import com.qingping.app.ocr.LocalOcrRecognizer
+import com.qingping.app.ocr.MiniProgramOcrCornerHelper
 import com.qingping.app.ocr.MlKitChineseOcrRecognizer
 import com.qingping.app.ocr.PixelButtonShapeAnalyzer
 import com.qingping.app.ocr.ScreenCaptureResult
@@ -44,7 +45,8 @@ class OcrFallbackCoordinator(
     private val currentPackageProvider: () -> String? = { samplingGate.activePackage },
     private val elapsedTimeProvider: () -> Long = { SystemClock.elapsedRealtime() },
     private val mainHandler: Handler = Handler(Looper.getMainLooper()),
-    private val idleUnloadDelayMs: Long = DEFAULT_IDLE_UNLOAD_DELAY_MS
+    private val idleUnloadDelayMs: Long = DEFAULT_IDLE_UNLOAD_DELAY_MS,
+    private val onDiagnostic: ((packageName: String, activityName: String?, stage: String, outcomeCode: String, reasonCode: String) -> Unit)? = null
 ) {
     private data class FallbackRequest(
         val service: AccessibilityService,
@@ -55,6 +57,7 @@ class OcrFallbackCoordinator(
         val hasProtectedAccessibilityNode: Boolean,
         val screenWidth: Int,
         val screenHeight: Int,
+        val isMiniProgramHost: Boolean,
         val onScreenshotCapableChanged: (Boolean) -> Unit,
         val onTapDecision: (sessionId: Long, packageName: String, decision: OcrMatchDecision.TapTarget) -> Unit
     )
@@ -145,7 +148,8 @@ class OcrFallbackCoordinator(
         screenWidth: Int,
         screenHeight: Int,
         onScreenshotCapableChanged: (Boolean) -> Unit,
-        onTapDecision: (sessionId: Long, packageName: String, decision: OcrMatchDecision.TapTarget) -> Unit
+        onTapDecision: (sessionId: Long, packageName: String, decision: OcrMatchDecision.TapTarget) -> Unit,
+        isMiniProgramHost: Boolean = false
     ) {
         if (closed) return
         if (hasProtectedAccessibilityNode) {
@@ -162,6 +166,7 @@ class OcrFallbackCoordinator(
             hasProtectedAccessibilityNode = false,
             screenWidth = screenWidth,
             screenHeight = screenHeight,
+            isMiniProgramHost = isMiniProgramHost,
             onScreenshotCapableChanged = onScreenshotCapableChanged,
             onTapDecision = onTapDecision
         )
@@ -283,21 +288,30 @@ class OcrFallbackCoordinator(
         try {
             when (val capture = AccessibilityScreenCapture.captureFrame(request.service, captureExecutor)) {
                 is ScreenCaptureResult.UnsupportedApi -> {
+                    reportDiagnostic(request, OUTCOME_CAPTURE_FAILED, "unsupported_api")
                     onSessionInvalidated("unsupported_api")
                 }
 
                 is ScreenCaptureResult.Failed -> {
                     when {
                         capture.isPermissionMissing -> {
+                            reportDiagnostic(request, OUTCOME_CAPTURE_FAILED, "screenshot_permission_missing")
                             request.onScreenshotCapableChanged(false)
                             onSessionInvalidated("screenshot_permission_missing")
                         }
 
                         capture.isSecureWindow -> {
+                            reportDiagnostic(request, OUTCOME_CAPTURE_FAILED, "secure_window")
                             onLayer1SafetyVeto()
                         }
 
                         else -> {
+                            val reason = if (capture.isRateLimited) {
+                                "capture_rate_limited"
+                            } else {
+                                "capture_error_${capture.errorCode}"
+                            }
+                            reportDiagnostic(request, OUTCOME_CAPTURE_FAILED, reason)
                             samplingGate.markCaptureFinished(sessionId, succeededTap = false)
                             shouldScheduleNext = true
                         }
@@ -332,12 +346,20 @@ class OcrFallbackCoordinator(
                                 null
                             } else {
                                 val blocks = try {
-                                    TopRightCornerOcrHelper.recognizeWithCornerFallback(
-                                        bitmap = bitmap,
-                                        recognizer = recognizer,
-                                        decisionEngine = decisionEngine,
-                                        recycleBitmapIfCancelled = true
-                                    )
+                                    if (request.isMiniProgramHost) {
+                                        MiniProgramOcrCornerHelper.recognizeWithTopLeftCorner(
+                                            bitmap = bitmap,
+                                            recognizer = recognizer,
+                                            recycleBitmapIfCancelled = true
+                                        )
+                                    } else {
+                                        TopRightCornerOcrHelper.recognizeWithCornerFallback(
+                                            bitmap = bitmap,
+                                            recognizer = recognizer,
+                                            decisionEngine = decisionEngine,
+                                            recycleBitmapIfCancelled = true
+                                        )
+                                    }
                                 } catch (ce: CancellationException) {
                                     handedOffToRecognizer = true
                                     throw ce
@@ -375,7 +397,8 @@ class OcrFallbackCoordinator(
                                             shapeByBlockId = shapeByBlockId,
                                             hasAccessibilityAdEvidence = request.hasAccessibilityAdEvidence,
                                             isAdActivity = request.isAdActivity,
-                                            hasProtectedAccessibilityNode = request.hasProtectedAccessibilityNode
+                                            hasProtectedAccessibilityNode = request.hasProtectedAccessibilityNode,
+                                            isMiniProgramHost = request.isMiniProgramHost
                                         )
                                     )
                                     scaleDecisionIfNeeded(
@@ -436,6 +459,7 @@ class OcrFallbackCoordinator(
                         }
 
                         is OcrMatchDecision.NoAction -> {
+                            reportDiagnostic(request, OUTCOME_SKIPPED_NO_ACTION, decision.reason)
                             if (decision.reason == "protected_ui_detected" ||
                                 decision.reason == "protected_accessibility_node"
                             ) {
@@ -570,9 +594,25 @@ class OcrFallbackCoordinator(
         }
     }
 
+    private fun reportDiagnostic(
+        request: FallbackRequest,
+        outcomeCode: String,
+        reasonCode: String
+    ) {
+        val stage = if (request.isMiniProgramHost) STAGE_MINI_PROGRAM_OCR else STAGE_LAYER2_OCR
+        try {
+            onDiagnostic?.invoke(request.packageName, request.activityName, stage, outcomeCode, reasonCode)
+        } catch (_: Throwable) {
+        }
+    }
+
     companion object {
         const val DEFAULT_IDLE_UNLOAD_DELAY_MS = 120_000L
         private const val REASON_DISABLED = "disabled"
         private const val REASON_CLOSED = "closed"
+        private const val STAGE_LAYER2_OCR = "LAYER2_OCR"
+        private const val STAGE_MINI_PROGRAM_OCR = "MINI_PROGRAM_OCR"
+        private const val OUTCOME_SKIPPED_NO_ACTION = "SKIPPED_NO_ACTION"
+        private const val OUTCOME_CAPTURE_FAILED = "CAPTURE_FAILED"
     }
 }

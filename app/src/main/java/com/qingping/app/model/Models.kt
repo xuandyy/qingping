@@ -18,13 +18,38 @@ enum class BlockType(val dbValue: String, val displayName: String) {
     }
 }
 
+enum class RuleSource(val displayName: String) {
+    BUILTIN("内置规则"),
+    EXTERNAL("外部规则");
+
+    companion object {
+        fun fromStorage(raw: String?): RuleSource =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: BUILTIN
+    }
+}
+
+enum class VerificationOutcome(val displayName: String, val countsTowardSuccess: Boolean) {
+    CONFIRMED_SKIPPED("已确认跳过", true),
+    NO_EFFECT("未生效", false),
+    SUSPECTED_MISCLICK("疑似误点", false),
+    UNVERIFIED("待确认", false),
+    LEGACY("已执行", true);
+
+    companion object {
+        fun fromStorage(raw: String?): VerificationOutcome =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: LEGACY
+    }
+}
+
 data class BlockEvent(
     val id: Long = 0L,
     val packageName: String,
     val blockType: BlockType,
     val ruleLabel: String,
     val targetPackage: String? = null,
-    val timestampMs: Long
+    val timestampMs: Long,
+    val verificationOutcome: VerificationOutcome = VerificationOutcome.CONFIRMED_SKIPPED,
+    val ruleSource: RuleSource = RuleSource.BUILTIN
 )
 
 data class AppBlockStat(
@@ -33,7 +58,20 @@ data class AppBlockStat(
     val mistapCount: Int,
     val totalCount: Int,
     val lastBlockedAt: Long,
-    val appName: String = packageName
+    val appName: String = packageName,
+    val unconfirmedCount: Int = 0
+)
+
+data class DiagnosticEvent(
+    val id: Long = 0L,
+    val timestampMs: Long,
+    val packageName: String,
+    val activitySimpleName: String? = null,
+    val stage: String,
+    val outcomeCode: String,
+    val reasonCode: String,
+    val ruleSource: RuleSource = RuleSource.BUILTIN,
+    val ruleLabel: String = ""
 )
 
 data class StatsSummary(
@@ -60,7 +98,10 @@ data class AppConfig(
     val autoStartConfirmed: Boolean = false,
     val whitelistPackages: Set<String> = emptySet(),
     val ocrFallbackEnabled: Boolean = false,
-    val ocrConsentAccepted: Boolean = false
+    val ocrConsentAccepted: Boolean = false,
+    val warmResumeSkipEnabled: Boolean = true,
+    val miniProgramOcrEnabled: Boolean = true,
+    val disabledRuleKeys: Set<String> = emptySet()
 )
 
 enum class ShizukuAvailability {

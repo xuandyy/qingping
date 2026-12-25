@@ -12,8 +12,8 @@ android {
         applicationId = "com.qingping.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "1.0.7"
+        versionCode = 9
+        versionName = "1.1.0"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -22,13 +22,50 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val releaseStoreFile = providers.gradleProperty("QINGPING_STORE_FILE")
+        .orElse(providers.environmentVariable("QINGPING_STORE_FILE"))
+        .orNull
+    val releaseStorePassword = providers.gradleProperty("QINGPING_STORE_PASSWORD")
+        .orElse(providers.environmentVariable("QINGPING_STORE_PASSWORD"))
+        .orNull
+    val releaseKeyAlias = providers.gradleProperty("QINGPING_KEY_ALIAS")
+        .orElse(providers.environmentVariable("QINGPING_KEY_ALIAS"))
+        .orNull
+    val releaseKeyPassword = providers.gradleProperty("QINGPING_KEY_PASSWORD")
+        .orElse(providers.environmentVariable("QINGPING_KEY_PASSWORD"))
+        .orNull
+
+    val hasReleaseSigning = !releaseStoreFile.isNullOrBlank() &&
+        !releaseStorePassword.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        !releaseKeyPassword.isNullOrBlank() &&
+        file(releaseStoreFile).exists()
+
+    if (hasReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

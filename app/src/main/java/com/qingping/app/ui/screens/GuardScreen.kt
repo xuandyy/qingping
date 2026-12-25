@@ -52,7 +52,9 @@ fun GuardScreen(
     state: MainUiState,
     onToggleMaster: (Boolean) -> Unit,
     onToggleSplash: (Boolean) -> Unit,
+    onSetWarmResumeSkip: (Boolean) -> Unit,
     onSetOcrFallback: (Boolean, Boolean) -> Unit,
+    onSetMiniProgramOcr: (Boolean) -> Unit,
     onToggleMistap: (Boolean) -> Unit,
     onSelectMistapWindow: (Int) -> Unit,
     onToggleToast: (Boolean) -> Unit,
@@ -352,12 +354,25 @@ fun GuardScreen(
             Column {
                 SectionLabel("拦截策略")
                 UtilitySurfaceCard {
+                    val splashSubtitle = if (state.ruleState.externalCount > 0) {
+                        "当前生效 ${state.splashRuleCount} 条规则（含外部 ${state.ruleState.externalCount} 条）"
+                    } else {
+                        "内置 ${state.splashRuleCount} 条开屏规则 + 通用模板"
+                    }
                     SettingSwitchRow(
                         title = "开屏广告跳过",
-                        subtitle = "启动 7 秒窗内自动跳过 · 内置 ${state.splashRuleCount} 条开屏规则",
+                        subtitle = splashSubtitle,
                         checked = state.config.splashSkipEnabled,
                         enabled = state.config.masterEnabled,
                         onCheckedChange = onToggleSplash
+                    )
+                    HairlineDivider()
+                    SettingSwitchRow(
+                        title = "后台切回广告跳过",
+                        subtitle = "从后台或锁屏返回应用时重新检查开屏广告，不影响系统选图",
+                        checked = state.config.warmResumeSkipEnabled,
+                        enabled = state.config.masterEnabled && state.config.splashSkipEnabled,
+                        onCheckedChange = onSetWarmResumeSkip
                     )
                     HairlineDivider()
                     val status = state.keepAlive
@@ -429,6 +444,16 @@ fun GuardScreen(
                                     .padding(vertical = 4.dp, horizontal = 2.dp)
                             )
                         }
+                    }
+                    if (config.ocrFallbackEnabled && config.ocrConsentAccepted) {
+                        HairlineDivider(startIndent = 28.dp)
+                        SettingSwitchRow(
+                            title = "微信/支付宝小程序开屏补查",
+                            subtitle = "仅识别小程序左上角广告出口，严禁点击右上角退出胶囊",
+                            checked = config.miniProgramOcrEnabled,
+                            enabled = config.masterEnabled && config.splashSkipEnabled,
+                            onCheckedChange = onSetMiniProgramOcr
+                        )
                     }
                     HairlineDivider()
                     SettingSwitchRow(

@@ -2,8 +2,10 @@ package com.qingping.app.service
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Path
 import android.os.Build
 import android.os.Handler
@@ -18,15 +20,24 @@ import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
 import com.qingping.app.QingPingApp
 import com.qingping.app.engine.AccessibilityNodeMapper
+import com.qingping.app.engine.ActionOutcomeVerifier
 import com.qingping.app.engine.CooldownTracker
 import com.qingping.app.engine.MatchDecision
 import com.qingping.app.engine.MisTapJumpGuard
+import com.qingping.app.engine.PendingActionSnapshot
+import com.qingping.app.engine.PostActionObservation
 import com.qingping.app.engine.PullbackDecision
+import com.qingping.app.engine.SessionTrigger
 import com.qingping.app.engine.SkipRuleMatcher
+import com.qingping.app.engine.UiRect
+import com.qingping.app.engine.VerificationResult
+import com.qingping.app.engine.WarmResumeAndMiniProgramTracker
 import com.qingping.app.engine.executeClick
 import com.qingping.app.engine.ocr.OcrMatchDecision
 import com.qingping.app.model.AppConfig
 import com.qingping.app.model.BlockType
+import com.qingping.app.model.RuleSource
+import com.qingping.app.model.VerificationOutcome
 import com.qingping.app.ocr.AccessibilityScreenCapture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,15 +48,85 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
+
+internal enum class ServiceInitOutcome {
+    ALREADY_INITIALIZED,
+    INITIALIZED_FROM_CONNECT,
+    INITIALIZED_FROM_EVENT_FALLBACK
+}
+
+/**
+ * Pure-Kotlin idempotent initialization gate so HyperOS / OEM devices that deliver
+ * AccessibilityEvents without invoking onServiceConnected() still initialize cleanly once,
+ * and can re-initialize after unbind/destroy reset.
+ */
+internal class ServiceInitGate {
+    @Volatile
+    private var initialized: Boolean = false
+
+    val isInitialized: Boolean
+        get() = initialized
+
+    @Synchronized
+    fun ensureInitialized(
+        fromServiceConnected: Boolean,
+        onInitialize: (isFallback: Boolean) -> Unit
+    ): ServiceInitOutcome {
+        if (initialized) return ServiceInitOutcome.ALREADY_INITIALIZED
+        val isFallback = !fromServiceConnected
+        onInitialize(isFallback)
+        initialized = true
+        return if (isFallback) {
+            ServiceInitOutcome.INITIALIZED_FROM_EVENT_FALLBACK
+        } else {
+            ServiceInitOutcome.INITIALIZED_FROM_CONNECT
+        }
+    }
+
+    @Synchronized
+    fun reset() {
+        initialized = false
+    }
+}
 
 class QingPingAccessibilityService : AccessibilityService() {
 
+    private val initGate = ServiceInitGate()
+
+    @Volatile
     private var matcher: SkipRuleMatcher? = null
     private var ocrCoordinator: OcrFallbackCoordinator? = null
     private var serviceScope: CoroutineScope? = null
     private val cooldownTracker = CooldownTracker(defaultCooldownMs = 1_500L)
     private val mistapJumpGuard = MisTapJumpGuard(pullbackCooldownMs = 5_000L, splashWindowMs = 7_000L)
+    private val warmResumeTracker = WarmResumeAndMiniProgramTracker()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val verificationActionCounter = AtomicLong(0L)
+    private val verificationLock = Any()
+    private var pendingVerification: PendingActionSnapshot? = null
+    private var pendingVerifyRunnable: Runnable? = null
+    private var pendingOcrSessionId: Long? = null
+
+    private var screenReceiverRegistered: Boolean = false
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val now = SystemClock.elapsedRealtime()
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    warmResumeTracker.onScreenOff(now)
+                    mistapJumpGuard.onSystemUiInterrupt()
+                    ocrCoordinator?.onSessionInvalidated("screen_off")
+                    cancelPendingVerification(settleAsUnverified = true, reasonCode = "screen_off")
+                }
+
+                Intent.ACTION_USER_PRESENT -> {
+                    warmResumeTracker.onScreenUnlocked(now)
+                }
+            }
+        }
+    }
 
     @Volatile
     private var currentActivityName: String? = null
@@ -71,51 +152,88 @@ class QingPingAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        val repo = QingPingApp.from(this).repository
-        matcher = SkipRuleMatcher(repo.ruleConfig)
-        ocrCoordinator?.close()
-        ocrCoordinator = OcrFallbackCoordinator(
-            currentPackageProvider = { lastTrackedPackage },
-            mainHandler = mainHandler
-        )
-        serviceScope?.cancel()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        serviceScope = scope
-        var previousConfig = repo.config.value
-        scope.launch {
-            repo.config.drop(1).collect { config ->
-                val prev = previousConfig
-                previousConfig = config
-                val relevantChanged = config.masterEnabled != prev.masterEnabled ||
-                    config.splashSkipEnabled != prev.splashSkipEnabled ||
-                    config.mistapGuardEnabled != prev.mistapGuardEnabled ||
-                    config.ocrFallbackEnabled != prev.ocrFallbackEnabled ||
-                    config.ocrConsentAccepted != prev.ocrConsentAccepted
-                if (!relevantChanged) return@collect
-                if (!config.masterEnabled || (!config.splashSkipEnabled && !config.mistapGuardEnabled)) {
-                    mistapJumpGuard.reset()
-                    mainHandler.removeCallbacks(trailingScanRunnable)
-                    ocrCoordinator?.onDisabled()
-                    GuardianForegroundService.sync(this@QingPingAccessibilityService, allowStartNew = false)
-                } else if (!isOcrFallbackActive(config)) {
-                    ocrCoordinator?.onDisabled()
+        ensureRuntimeInitialized(fromServiceConnected = true)
+    }
+
+    internal fun ensureRuntimeInitialized(fromServiceConnected: Boolean) {
+        initGate.ensureInitialized(fromServiceConnected) { isFallback ->
+            val repo = QingPingApp.from(this).repository
+            matcher = SkipRuleMatcher(repo.ruleConfig)
+            ocrCoordinator?.close()
+            ocrCoordinator = OcrFallbackCoordinator(
+                currentPackageProvider = { lastTrackedPackage },
+                mainHandler = mainHandler,
+                onDiagnostic = { pkg, act, stage, outcome, reason ->
+                    repo.recordDiagnosticAsync(
+                        packageName = pkg,
+                        activityName = act,
+                        stage = stage,
+                        outcomeCode = outcome,
+                        reasonCode = reason
+                    )
+                }
+            )
+            serviceScope?.cancel()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+            serviceScope = scope
+            var previousConfig = repo.config.value
+            scope.launch {
+                repo.config.drop(1).collect { config ->
+                    val prev = previousConfig
+                    previousConfig = config
+                    val relevantChanged = config.masterEnabled != prev.masterEnabled ||
+                        config.splashSkipEnabled != prev.splashSkipEnabled ||
+                        config.mistapGuardEnabled != prev.mistapGuardEnabled ||
+                        config.ocrFallbackEnabled != prev.ocrFallbackEnabled ||
+                        config.ocrConsentAccepted != prev.ocrConsentAccepted ||
+                        config.warmResumeSkipEnabled != prev.warmResumeSkipEnabled ||
+                        config.miniProgramOcrEnabled != prev.miniProgramOcrEnabled
+                    if (!relevantChanged) return@collect
+                    if (!config.masterEnabled || (!config.splashSkipEnabled && !config.mistapGuardEnabled)) {
+                        mistapJumpGuard.reset()
+                        warmResumeTracker.reset()
+                        cancelPendingVerification(settleAsUnverified = true, reasonCode = "protection_disabled")
+                        mainHandler.removeCallbacks(trailingScanRunnable)
+                        ocrCoordinator?.onDisabled()
+                        GuardianForegroundService.sync(this@QingPingAccessibilityService, allowStartNew = false)
+                    } else if (!isOcrFallbackActive(config)) {
+                        ocrCoordinator?.onDisabled()
+                    }
                 }
             }
+            scope.launch {
+                repo.mergedRuleState.drop(1).collect { state ->
+                    matcher = SkipRuleMatcher(state.effectiveConfig)
+                }
+            }
+            registerScreenStateReceiver()
+            isScreenshotCapable = AccessibilityScreenCapture.isServiceScreenshotCapable(this)
+            refreshDynamicPackages(force = true)
+            _isRunning.value = true
+            GuardianForegroundService.sync(this, allowStartNew = true)
+            if (isFallback) {
+                repo.recordDiagnosticAsync(
+                    packageName = applicationContext.packageName,
+                    activityName = null,
+                    stage = "SERVICE_INIT",
+                    outcomeCode = "FALLBACK_INIT",
+                    reasonCode = "initialized_from_event"
+                )
+            }
         }
-        isScreenshotCapable = AccessibilityScreenCapture.isServiceScreenshotCapable(this)
-        refreshDynamicPackages(force = true)
-        _isRunning.value = true
-        GuardianForegroundService.sync(this, allowStartNew = true)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        ensureRuntimeInitialized(fromServiceConnected = false)
         val activeMatcher = matcher ?: return
         val eventPkg = event.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return
         val repo = QingPingApp.from(this).repository
         val config = repo.config.value
         if (!config.masterEnabled || (!config.splashSkipEnabled && !config.mistapGuardEnabled)) {
             mistapJumpGuard.reset()
+            warmResumeTracker.reset()
+            cancelPendingVerification(settleAsUnverified = true, reasonCode = "protection_disabled")
             ocrCoordinator?.onDisabled()
             mainHandler.removeCallbacks(trailingScanRunnable)
             return
@@ -132,6 +250,7 @@ class QingPingAccessibilityService : AccessibilityService() {
             eventPkg == "com.android.systemui"
         ) {
             mistapJumpGuard.onSystemUiInterrupt()
+            warmResumeTracker.onSystemUiInterrupt(elapsedNow)
             ocrCoordinator?.onSessionInvalidated("system_ui")
             return
         }
@@ -176,10 +295,21 @@ class QingPingAccessibilityService : AccessibilityService() {
         if (isSystemSelection(activePkg)) {
             // Opening and returning from a system picker is one user action, not two ad launches.
             mistapJumpGuard.onSystemUiInterrupt()
+            warmResumeTracker.onSystemPickerObserved(elapsedNow)
             ocrCoordinator?.onSessionInvalidated("system_ui")
             recycleSingleLegacyNode(root)
             return
         }
+
+        // Early settlement for pending splash skip verification (external landing -> SUSPECTED_MISCLICK,
+        // same-package activity transition -> CONFIRMED_SKIPPED).
+        maybeEarlySettleVerification(
+            activePkg = activePkg,
+            observedActivity = currentActivityName,
+            observedWindowId = root.windowId,
+            isWindowStateChanged = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            safeBridgePackages = repo.ruleConfig.defaultSafeBridgePackages
+        )
 
         // 误触跳转保护检测（单调时钟）
         val pullback = mistapJumpGuard.onForegroundPackageChanged(
@@ -201,26 +331,71 @@ class QingPingAccessibilityService : AccessibilityService() {
                     blockType = BlockType.MISTAP_PULLBACK,
                     ruleLabel = "开屏广告跨应用拉回",
                     targetPackage = pullback.targetPackage,
-                    timestampMs = System.currentTimeMillis()
+                    timestampMs = System.currentTimeMillis(),
+                    verificationOutcome = VerificationOutcome.CONFIRMED_SKIPPED,
+                    ruleSource = RuleSource.BUILTIN
                 ) {
                     GuardianForegroundService.sync(this, allowStartNew = false)
                 }
+                repo.recordDiagnosticAsync(
+                    packageName = pullback.sourcePackage,
+                    activityName = currentActivityName,
+                    stage = "VERIFIER",
+                    outcomeCode = VerificationOutcome.CONFIRMED_SKIPPED.name,
+                    reasonCode = "mistap_pullback_executed",
+                    ruleSource = RuleSource.BUILTIN,
+                    ruleLabel = "开屏广告跨应用拉回"
+                )
                 showSubtleToast("已拦截误触跳转（$targetLabel）", config.toastFeedbackEnabled)
             }
             return
         }
 
         if (shouldSkipScanningPackage(activePkg, config.whitelistPackages)) {
+            if (activePkg in launcherPackages) {
+                warmResumeTracker.reset()
+            }
             ocrCoordinator?.onSessionInvalidated("ignored_pkg")
             recycleSingleLegacyNode(root)
             return
         }
 
-        if (packageChanged && isOcrFallbackActive(config)) {
-            if (mistapJumpGuard.isWithinSplashWindow(activePkg, elapsedNow)) {
-                ocrCoordinator?.onPackageEntered(activePkg, elapsedNow)
-            } else {
-                ocrCoordinator?.onSessionInvalidated("pkg_changed_outside_window")
+        val sessionTrigger = warmResumeTracker.onForegroundChanged(
+            packageName = activePkg,
+            activityName = currentActivityName,
+            nowMs = elapsedNow,
+            warmResumeEnabled = config.warmResumeSkipEnabled,
+            miniProgramEnabled = config.miniProgramOcrEnabled
+        )
+
+        if (isOcrFallbackActive(config)) {
+            when {
+                sessionTrigger == SessionTrigger.MINI_PROGRAM_ENTERED && config.miniProgramOcrEnabled -> {
+                    ocrCoordinator?.onPackageEntered(activePkg, elapsedNow)
+                }
+
+                sessionTrigger == SessionTrigger.WARM_RESUME -> {
+                    ocrCoordinator?.onPackageEntered(activePkg, elapsedNow)
+                }
+
+                packageChanged -> {
+                    val isMiniProgram = warmResumeTracker.isMiniProgramHost(activePkg, currentActivityName)
+                    val withinSplash = mistapJumpGuard.isWithinSplashWindow(activePkg, elapsedNow)
+                    val withinWarm = config.warmResumeSkipEnabled &&
+                        warmResumeTracker.isWithinWarmResumeWindow(activePkg, elapsedNow)
+                    val withinMini = config.miniProgramOcrEnabled &&
+                        warmResumeTracker.isWithinMiniProgramWindow(activePkg, currentActivityName, elapsedNow)
+                    val shouldEnterOcr = if (isMiniProgram) {
+                        withinMini
+                    } else {
+                        withinSplash || withinWarm
+                    }
+                    if (shouldEnterOcr) {
+                        ocrCoordinator?.onPackageEntered(activePkg, elapsedNow)
+                    } else {
+                        ocrCoordinator?.onSessionInvalidated("pkg_changed_outside_window")
+                    }
+                }
             }
         }
 
@@ -273,19 +448,30 @@ class QingPingAccessibilityService : AccessibilityService() {
         val repo = QingPingApp.from(this).repository
         val config = repo.config.value
         val withinSplash = mistapJumpGuard.isWithinSplashWindow(pkg, elapsedNow)
+        val withinWarmResume = config.warmResumeSkipEnabled &&
+            warmResumeTracker.isWithinWarmResumeWindow(pkg, elapsedNow)
+        val isMiniProgram = warmResumeTracker.isMiniProgramHost(pkg, currentActivityName)
+        val withinMiniProgram = config.miniProgramOcrEnabled &&
+            warmResumeTracker.isWithinMiniProgramWindow(pkg, currentActivityName, elapsedNow)
+        val effectiveSplashWindow = withinSplash || withinWarmResume || withinMiniProgram
         val withinDialog = mistapJumpGuard.isWithinDialogWindow(pkg, elapsedNow, config.mistapWindowSeconds)
-        if ((!config.splashSkipEnabled || (!withinSplash && !activeMatcher.isAdActivity(currentActivityName))) &&
-            (!config.mistapGuardEnabled || (!withinSplash && !withinDialog))) {
+
+        if ((!config.splashSkipEnabled || (!effectiveSplashWindow && !activeMatcher.isAdActivity(currentActivityName))) &&
+            (!config.mistapGuardEnabled || (!withinSplash && !withinDialog))
+        ) {
             recycleSingleLegacyNode(root)
             return
         }
+        val rootWindowId = root.windowId
         val snapshotResult = AccessibilityNodeMapper.capture(root)
         try {
             val (screenW, screenH) = getRealScreenSize()
             val hasA11yAdEvidence = activeMatcher.hasLaunchAdEvidence(snapshotResult.nodes)
             val isAdAct = activeMatcher.isAdActivity(currentActivityName)
-            if (config.mistapGuardEnabled && withinSplash)
+            // Keep MisTapJumpGuard pullback strictly within cold-launch splash window (never warm resume/picker).
+            if (config.mistapGuardEnabled && withinSplash) {
                 mistapJumpGuard.observeAd(pkg, elapsedNow, hasA11yAdEvidence || isAdAct)
+            }
             val decision = activeMatcher.findMatch(
                 packageName = pkg,
                 activityName = currentActivityName,
@@ -294,13 +480,18 @@ class QingPingAccessibilityService : AccessibilityService() {
                 screenHeight = screenH,
                 splashSkipEnabled = config.splashSkipEnabled,
                 mistapGuardEnabled = config.mistapGuardEnabled,
-                withinSplashWindow = withinSplash,
+                withinSplashWindow = effectiveSplashWindow,
                 withinMistapDialogWindow = withinDialog
             )
 
             if (decision == MatchDecision.None) {
                 val hasProtectedAccessibilityNode = snapshotResult.hasPasswordOrEditable ||
                     activeMatcher.hasProtectedAccessibilitySignal(snapshotResult.nodes)
+                val ocrWindowAllowed = if (isMiniProgram) {
+                    config.miniProgramOcrEnabled && withinMiniProgram
+                } else {
+                    withinSplash || withinWarmResume
+                }
                 if (hasProtectedAccessibilityNode ||
                     activeMatcher.isSplashTemplateSafetyVetoed(pkg, snapshotResult.nodes, screenW, screenH)
                 ) {
@@ -308,7 +499,8 @@ class QingPingAccessibilityService : AccessibilityService() {
                 } else if (isOcrFallbackActive(config) &&
                     AccessibilityScreenCapture.isDeviceSupported() &&
                     isScreenshotCapable &&
-                    withinSplash &&
+                    ocrWindowAllowed &&
+                    !hasPendingVerificationFor(pkg) &&
                     cooldownTracker.canTrigger("$pkg:${BlockType.SPLASH_SKIP.dbValue}", elapsedNow, 2_000L)
                 ) {
                     ocrCoordinator?.maybeScheduleFallback(
@@ -324,46 +516,101 @@ class QingPingAccessibilityService : AccessibilityService() {
                         onScreenshotCapableChanged = { capable -> isScreenshotCapable = capable },
                         onTapDecision = { sessionId, targetPkg, ocrDecision ->
                             handleOcrTapDecision(sessionId, targetPkg, ocrDecision)
-                        }
+                        },
+                        isMiniProgramHost = isMiniProgram
                     )
                 }
                 return
             }
+
             val type: BlockType
             val label: String
+            val actedBounds: UiRect?
             val perform: ((() -> Unit)) -> Boolean
             when (decision) {
                 is MatchDecision.ClickNode -> {
                     type = decision.blockType
                     label = decision.ruleLabel
+                    actedBounds = decision.bounds
                     val node = snapshotResult.rawNodes.getOrNull(decision.nodeIndex)
-                    perform = { done -> decision.executeClick(
-                        verifiedSemanticClick = { clickCurrentSemanticNode(pkg, node, activeMatcher, decision.ruleLabel) },
-                        legacyClick = { performClickOrGesture(node, decision.bounds.centerX, decision.bounds.centerY,
-                            screenW, screenH, done) }, onSemanticSuccess = done) }
+                    perform = { done ->
+                        decision.executeClick(
+                            verifiedSemanticClick = { clickCurrentSemanticNode(pkg, node, activeMatcher, decision.ruleLabel) },
+                            legacyClick = {
+                                performClickOrGesture(
+                                    node,
+                                    decision.bounds.centerX,
+                                    decision.bounds.centerY,
+                                    screenW,
+                                    screenH,
+                                    done
+                                )
+                            },
+                            onSemanticSuccess = done
+                        )
+                    }
                 }
+
                 is MatchDecision.TapNormalized -> {
                     type = decision.blockType
                     label = decision.ruleLabel
                     val x = (decision.xRatio * screenW).toInt()
                     val y = (decision.yRatio * screenH).toInt()
+                    actedBounds = makeTapBounds(x, y, screenW, screenH)
                     perform = { done -> x in 1 until screenW && y in 1 until screenH && dispatchTapGesture(x, y, done) }
                 }
+
                 MatchDecision.None -> return
             }
             val key = "$pkg:${type.dbValue}"
             val cooldown = if (decision is MatchDecision.TapNormalized) 2_000L else 1_500L
             if (!cooldownTracker.canTrigger(key, elapsedNow, cooldown)) return
-            if (perform {
-                    repo.recordBlockAsync(pkg, type, label, timestampMs = System.currentTimeMillis()) {
-                        GuardianForegroundService.sync(this, allowStartNew = false)
+
+            if (type == BlockType.DIALOG_CANCEL) {
+                if (perform {
+                        repo.recordBlockAsync(
+                            packageName = pkg,
+                            blockType = type,
+                            ruleLabel = label,
+                            timestampMs = System.currentTimeMillis(),
+                            verificationOutcome = VerificationOutcome.CONFIRMED_SKIPPED,
+                            ruleSource = RuleSource.BUILTIN
+                        ) {
+                            GuardianForegroundService.sync(this, allowStartNew = false)
+                        }
+                        repo.recordDiagnosticAsync(
+                            packageName = pkg,
+                            activityName = currentActivityName,
+                            stage = "VERIFIER",
+                            outcomeCode = VerificationOutcome.CONFIRMED_SKIPPED.name,
+                            reasonCode = "dialog_cancel_executed",
+                            ruleSource = RuleSource.BUILTIN,
+                            ruleLabel = label
+                        )
+                        showSubtleToast("已执行取消跳转", config.toastFeedbackEnabled)
                     }
-                    val tip = if (type == BlockType.DIALOG_CANCEL) "已执行取消跳转" else "已执行跳过操作"
-                    showSubtleToast(tip, config.toastFeedbackEnabled)
-                }) {
-                cooldownTracker.record(key, elapsedNow)
-                if (type == BlockType.SPLASH_SKIP || type == BlockType.DIALOG_CANCEL) {
+                ) {
+                    cooldownTracker.record(key, elapsedNow)
                     ocrCoordinator?.onLayer1Handled()
+                }
+            } else {
+                val snapshot = PendingActionSnapshot(
+                    actionId = verificationActionCounter.incrementAndGet(),
+                    sourcePackage = pkg,
+                    sourceActivity = currentActivityName,
+                    windowId = rootWindowId,
+                    blockType = type,
+                    ruleLabel = label,
+                    ruleSource = repo.resolveRuleSourceForPackage(pkg),
+                    actedBounds = actedBounds,
+                    wasOcr = false,
+                    actionElapsedMs = SystemClock.elapsedRealtime()
+                )
+                if (perform {
+                        schedulePostActionVerification(snapshot, ocrSessionId = null)
+                    }
+                ) {
+                    cooldownTracker.record(key, elapsedNow)
                 }
             }
         } finally {
@@ -377,6 +624,10 @@ class QingPingAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        cancelPendingVerification(settleAsUnverified = true, reasonCode = "service_unbound")
+        unregisterScreenStateReceiver()
+        warmResumeTracker.reset()
+        initGate.reset()
         isScreenshotCapable = false
         _isRunning.value = false
         serviceScope?.cancel()
@@ -389,6 +640,10 @@ class QingPingAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        cancelPendingVerification(settleAsUnverified = true, reasonCode = "service_destroyed")
+        unregisterScreenStateReceiver()
+        warmResumeTracker.reset()
+        initGate.reset()
         isScreenshotCapable = false
         _isRunning.value = false
         serviceScope?.cancel()
@@ -401,6 +656,425 @@ class QingPingAccessibilityService : AccessibilityService() {
         // 不再在无障碍关闭后从后台新起前台服务，仅在运行中时原地刷新提示
         GuardianForegroundService.sync(this, allowStartNew = false)
         super.onDestroy()
+    }
+
+    private fun registerScreenStateReceiver() {
+        if (screenReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(screenStateReceiver, filter)
+            }
+            screenReceiverRegistered = true
+        } catch (_: Throwable) {
+            screenReceiverRegistered = false
+        }
+    }
+
+    private fun unregisterScreenStateReceiver() {
+        if (!screenReceiverRegistered) return
+        try {
+            unregisterReceiver(screenStateReceiver)
+        } catch (_: IllegalArgumentException) {
+        } finally {
+            screenReceiverRegistered = false
+        }
+    }
+
+    private fun hasPendingVerificationFor(packageName: String): Boolean {
+        return synchronized(verificationLock) {
+            pendingVerification?.sourcePackage == packageName
+        }
+    }
+
+    private fun schedulePostActionVerification(
+        snapshot: PendingActionSnapshot,
+        ocrSessionId: Long?
+    ) {
+        // Settle any previous dangling verification before tracking a new one.
+        cancelPendingVerification(settleAsUnverified = true, reasonCode = "superseded")
+
+        val runnable = Runnable {
+            val current = synchronized(verificationLock) {
+                pendingVerification?.takeIf { it.actionId == snapshot.actionId }
+            } ?: return@Runnable
+            val observation = buildPostActionObservation(current)
+            val result = ActionOutcomeVerifier.evaluate(current, observation)
+            settlePendingVerification(
+                expectedActionId = current.actionId,
+                result = result,
+                observedActivity = observation.observedActivity
+            )
+        }
+
+        synchronized(verificationLock) {
+            pendingVerification = snapshot
+            pendingOcrSessionId = ocrSessionId
+            pendingVerifyRunnable = runnable
+        }
+        mainHandler.postDelayed(runnable, ActionOutcomeVerifier.DEFAULT_VERIFY_DELAY_MS)
+    }
+
+    private fun maybeEarlySettleVerification(
+        activePkg: String,
+        observedActivity: String?,
+        observedWindowId: Int?,
+        isWindowStateChanged: Boolean,
+        safeBridgePackages: Set<String>
+    ) {
+        val snapshot = synchronized(verificationLock) { pendingVerification } ?: return
+
+        if (activePkg != snapshot.sourcePackage) {
+            if (isTransientSystemPackageForVerification(activePkg)) return
+            val isExternal = ActionOutcomeVerifier.isExternalLandingPackage(
+                pkg = activePkg,
+                sourcePkg = snapshot.sourcePackage,
+                launcherPackages = launcherPackages,
+                safeBridgePackages = safeBridgePackages
+            )
+            if (!isExternal) return
+            val obs = PostActionObservation(
+                observedPackage = activePkg,
+                observedActivity = observedActivity,
+                observedWindowId = observedWindowId,
+                isScreenInteractive = isScreenInteractive(),
+                isExternalLandingPackage = true,
+                isTransientSystemPackage = false,
+                sameAdCandidateStillPresent = false,
+                adEvidenceNearActedBounds = false,
+                rootAvailable = true
+            )
+            val result = ActionOutcomeVerifier.evaluate(snapshot, obs)
+            settlePendingVerification(snapshot.actionId, result, observedActivity)
+            return
+        }
+
+        if (isWindowStateChanged &&
+            snapshot.sourceActivity != null &&
+            !observedActivity.isNullOrBlank() &&
+            observedActivity != snapshot.sourceActivity
+        ) {
+            val obs = PostActionObservation(
+                observedPackage = activePkg,
+                observedActivity = observedActivity,
+                observedWindowId = observedWindowId,
+                isScreenInteractive = isScreenInteractive(),
+                isExternalLandingPackage = false,
+                isTransientSystemPackage = false,
+                sameAdCandidateStillPresent = false,
+                adEvidenceNearActedBounds = false,
+                rootAvailable = true
+            )
+            val result = ActionOutcomeVerifier.evaluate(snapshot, obs)
+            settlePendingVerification(snapshot.actionId, result, observedActivity)
+        }
+    }
+
+    private fun buildPostActionObservation(snapshot: PendingActionSnapshot): PostActionObservation {
+        if (!isScreenInteractive()) {
+            return PostActionObservation(
+                observedPackage = lastTrackedPackage,
+                observedActivity = currentActivityName,
+                observedWindowId = null,
+                isScreenInteractive = false,
+                isExternalLandingPackage = false,
+                isTransientSystemPackage = false,
+                sameAdCandidateStillPresent = false,
+                adEvidenceNearActedBounds = false,
+                rootAvailable = false
+            )
+        }
+
+        val repo = QingPingApp.from(this).repository
+        val root = rootInActiveWindow
+        if (root == null) {
+            val obsPkg = lastTrackedPackage
+            val isTransient = obsPkg != null && isTransientSystemPackageForVerification(obsPkg)
+            val isExternal = ActionOutcomeVerifier.isExternalLandingPackage(
+                pkg = obsPkg,
+                sourcePkg = snapshot.sourcePackage,
+                launcherPackages = launcherPackages,
+                safeBridgePackages = repo.ruleConfig.defaultSafeBridgePackages
+            )
+            return PostActionObservation(
+                observedPackage = obsPkg,
+                observedActivity = currentActivityName,
+                observedWindowId = null,
+                isScreenInteractive = true,
+                isExternalLandingPackage = isExternal,
+                isTransientSystemPackage = isTransient,
+                sameAdCandidateStillPresent = false,
+                adEvidenceNearActedBounds = false,
+                rootAvailable = false
+            )
+        }
+
+        val windowType = root.window?.type
+        val observedWindowId = root.windowId
+        val observedPkg = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: lastTrackedPackage
+
+        if (windowType != null && windowType != AccessibilityWindowInfo.TYPE_APPLICATION) {
+            recycleSingleLegacyNode(root)
+            return PostActionObservation(
+                observedPackage = observedPkg,
+                observedActivity = currentActivityName,
+                observedWindowId = observedWindowId,
+                isScreenInteractive = true,
+                isExternalLandingPackage = false,
+                isTransientSystemPackage = true,
+                sameAdCandidateStillPresent = false,
+                adEvidenceNearActedBounds = false,
+                rootAvailable = false
+            )
+        }
+
+        if (observedPkg != null && isTransientSystemPackageForVerification(observedPkg)) {
+            recycleSingleLegacyNode(root)
+            return PostActionObservation(
+                observedPackage = observedPkg,
+                observedActivity = currentActivityName,
+                observedWindowId = observedWindowId,
+                isScreenInteractive = true,
+                isExternalLandingPackage = false,
+                isTransientSystemPackage = true,
+                sameAdCandidateStillPresent = false,
+                adEvidenceNearActedBounds = false,
+                rootAvailable = true
+            )
+        }
+
+        if (observedPkg != snapshot.sourcePackage) {
+            recycleSingleLegacyNode(root)
+            val isExternal = ActionOutcomeVerifier.isExternalLandingPackage(
+                pkg = observedPkg,
+                sourcePkg = snapshot.sourcePackage,
+                launcherPackages = launcherPackages,
+                safeBridgePackages = repo.ruleConfig.defaultSafeBridgePackages
+            )
+            return PostActionObservation(
+                observedPackage = observedPkg,
+                observedActivity = currentActivityName,
+                observedWindowId = observedWindowId,
+                isScreenInteractive = true,
+                isExternalLandingPackage = isExternal,
+                isTransientSystemPackage = false,
+                sameAdCandidateStillPresent = false,
+                adEvidenceNearActedBounds = false,
+                rootAvailable = true
+            )
+        }
+
+        val fresh = AccessibilityNodeMapper.capture(root)
+        return try {
+            val activeMatcher = matcher
+            val (screenW, screenH) = getRealScreenSize()
+            val obsActivity = currentActivityName
+            var sameCandidate = false
+            var adEvidenceNearBounds = false
+
+            if (activeMatcher != null) {
+                val rematch = activeMatcher.findMatch(
+                    packageName = snapshot.sourcePackage,
+                    activityName = obsActivity,
+                    nodes = fresh.nodes,
+                    screenWidth = screenW,
+                    screenHeight = screenH,
+                    splashSkipEnabled = true,
+                    mistapGuardEnabled = false,
+                    withinSplashWindow = true,
+                    withinMistapDialogWindow = false
+                )
+                when (rematch) {
+                    is MatchDecision.ClickNode -> {
+                        sameCandidate = snapshot.actedBounds == null ||
+                            ActionOutcomeVerifier.isNearBounds(
+                                snapshot.actedBounds,
+                                rematch.bounds,
+                                screenW,
+                                screenH
+                            ) ||
+                            rematch.ruleLabel == snapshot.ruleLabel
+                    }
+
+                    is MatchDecision.TapNormalized -> {
+                        val rx = (rematch.xRatio * screenW).toInt()
+                        val ry = (rematch.yRatio * screenH).toInt()
+                        val rematchRect = makeTapBounds(rx, ry, screenW, screenH)
+                        sameCandidate = snapshot.actedBounds == null ||
+                            ActionOutcomeVerifier.isNearBounds(
+                                snapshot.actedBounds,
+                                rematchRect,
+                                screenW,
+                                screenH
+                            )
+                    }
+
+                    MatchDecision.None -> {
+                        sameCandidate = false
+                    }
+                }
+
+                if (!sameCandidate && snapshot.actedBounds != null && activeMatcher.hasLaunchAdEvidence(fresh.nodes)) {
+                    adEvidenceNearBounds = fresh.nodes.any { node ->
+                        node.isVisibleToUser &&
+                            node.bounds.isNonEmpty &&
+                            node.candidateLabels.isNotEmpty() &&
+                            node.bounds.width <= screenW * 0.6f &&
+                            node.bounds.height <= screenH * 0.25f &&
+                            ActionOutcomeVerifier.isNearBounds(
+                                snapshot.actedBounds,
+                                node.bounds,
+                                screenW,
+                                screenH
+                            )
+                    }
+                }
+            }
+
+            PostActionObservation(
+                observedPackage = observedPkg,
+                observedActivity = obsActivity,
+                observedWindowId = observedWindowId,
+                isScreenInteractive = true,
+                isExternalLandingPackage = false,
+                isTransientSystemPackage = false,
+                sameAdCandidateStillPresent = sameCandidate,
+                adEvidenceNearActedBounds = adEvidenceNearBounds,
+                rootAvailable = true
+            )
+        } finally {
+            fresh.recycleLegacyNodes()
+        }
+    }
+
+    private fun settlePendingVerification(
+        expectedActionId: Long,
+        result: VerificationResult,
+        observedActivity: String?
+    ) {
+        val snapshot: PendingActionSnapshot
+        val ocrSessionId: Long?
+        synchronized(verificationLock) {
+            val current = pendingVerification ?: return
+            if (current.actionId != expectedActionId) return
+            snapshot = current
+            ocrSessionId = pendingOcrSessionId
+            pendingVerification = null
+            pendingOcrSessionId = null
+            pendingVerifyRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingVerifyRunnable = null
+        }
+
+        val repo = QingPingApp.from(this).repository
+        val config = repo.config.value
+
+        if (result.outcome.countsTowardSuccess) {
+            if (snapshot.wasOcr) {
+                ocrSessionId?.let { ocrCoordinator?.markTapResult(it, true) }
+                showSubtleToast("已执行本地OCR跳过", config.toastFeedbackEnabled)
+            } else {
+                ocrCoordinator?.onLayer1Handled()
+                showSubtleToast("已执行跳过操作", config.toastFeedbackEnabled)
+            }
+        } else if (result.outcome == VerificationOutcome.SUSPECTED_MISCLICK) {
+            if (snapshot.wasOcr) {
+                ocrSessionId?.let { ocrCoordinator?.markTapResult(it, false) }
+            }
+            ocrCoordinator?.onLayer1SafetyVeto()
+        } else {
+            if (snapshot.wasOcr) {
+                ocrSessionId?.let { ocrCoordinator?.markTapResult(it, false) }
+            }
+        }
+
+        repo.recordBlockAsync(
+            packageName = snapshot.sourcePackage,
+            blockType = snapshot.blockType,
+            ruleLabel = snapshot.ruleLabel,
+            timestampMs = System.currentTimeMillis(),
+            verificationOutcome = result.outcome,
+            ruleSource = snapshot.ruleSource
+        ) {
+            GuardianForegroundService.sync(this, allowStartNew = false)
+        }
+
+        repo.recordDiagnosticAsync(
+            packageName = snapshot.sourcePackage,
+            activityName = observedActivity ?: snapshot.sourceActivity,
+            stage = "VERIFIER",
+            outcomeCode = result.outcome.name,
+            reasonCode = result.reasonCode,
+            ruleSource = snapshot.ruleSource,
+            ruleLabel = snapshot.ruleLabel
+        )
+    }
+
+    private fun cancelPendingVerification(
+        settleAsUnverified: Boolean,
+        reasonCode: String
+    ) {
+        val snapshot: PendingActionSnapshot?
+        val ocrSessionId: Long?
+        synchronized(verificationLock) {
+            snapshot = pendingVerification
+            ocrSessionId = pendingOcrSessionId
+            pendingVerification = null
+            pendingOcrSessionId = null
+            pendingVerifyRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingVerifyRunnable = null
+        }
+        if (snapshot == null) return
+        if (snapshot.wasOcr) {
+            ocrSessionId?.let { ocrCoordinator?.markTapResult(it, false) }
+        }
+        if (settleAsUnverified) {
+            val repo = QingPingApp.from(this).repository
+            repo.recordBlockAsync(
+                packageName = snapshot.sourcePackage,
+                blockType = snapshot.blockType,
+                ruleLabel = snapshot.ruleLabel,
+                timestampMs = System.currentTimeMillis(),
+                verificationOutcome = VerificationOutcome.UNVERIFIED,
+                ruleSource = snapshot.ruleSource
+            )
+            repo.recordDiagnosticAsync(
+                packageName = snapshot.sourcePackage,
+                activityName = snapshot.sourceActivity,
+                stage = "VERIFIER",
+                outcomeCode = VerificationOutcome.UNVERIFIED.name,
+                reasonCode = reasonCode,
+                ruleSource = snapshot.ruleSource,
+                ruleLabel = snapshot.ruleLabel
+            )
+        }
+    }
+
+    private fun isTransientSystemPackageForVerification(pkg: String): Boolean {
+        if (pkg in imePackages || isSystemSelection(pkg)) return true
+        return pkg == "com.android.systemui" ||
+            pkg == "android" ||
+            pkg == "com.android.intentresolver" ||
+            pkg.contains("inputmethod", ignoreCase = true) ||
+            pkg.contains("permissioncontroller", ignoreCase = true) ||
+            pkg == "com.tencent.wetype" ||
+            pkg == "com.baidu.input" ||
+            pkg == "com.baidu.input_huawei" ||
+            pkg == "com.samsung.android.honeyboard"
+    }
+
+    private fun makeTapBounds(x: Int, y: Int, screenW: Int, screenH: Int): UiRect {
+        val half = 24
+        val left = (x - half).coerceIn(0, (screenW - 1).coerceAtLeast(0))
+        val top = (y - half).coerceIn(0, (screenH - 1).coerceAtLeast(0))
+        val right = (x + half).coerceIn(left + 1, screenW.coerceAtLeast(left + 1))
+        val bottom = (y + half).coerceIn(top + 1, screenH.coerceAtLeast(top + 1))
+        return UiRect(left, top, right, bottom)
     }
 
     private fun shouldSkipScanningPackage(pkg: String, whitelist: Set<String>): Boolean {
@@ -449,9 +1123,16 @@ class QingPingAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun isWithinEffectiveSplashWindow(pkg: String, elapsedNow: Long, config: AppConfig): Boolean {
+        return mistapJumpGuard.isWithinSplashWindow(pkg, elapsedNow) ||
+            (config.warmResumeSkipEnabled && warmResumeTracker.isWithinWarmResumeWindow(pkg, elapsedNow)) ||
+            (config.miniProgramOcrEnabled && warmResumeTracker.isWithinMiniProgramWindow(pkg, currentActivityName, elapsedNow))
+    }
+
     // Re-match the current window. A stale node may have been recycled into the VIP or ordinary UI.
     private fun clickCurrentSemanticNode(pkg: String, original: AccessibilityNodeInfo?, matcher: SkipRuleMatcher, ruleLabel: String): Boolean {
-        if (original == null || !mistapJumpGuard.isWithinSplashWindow(pkg, SystemClock.elapsedRealtime())) return false
+        val config = QingPingApp.from(this).repository.config.value
+        if (original == null || !isWithinEffectiveSplashWindow(pkg, SystemClock.elapsedRealtime(), config)) return false
         val root = rootInActiveWindow ?: return false
         if (root.packageName?.toString() != pkg || root.windowId != original.windowId ||
             root.window?.type != AccessibilityWindowInfo.TYPE_APPLICATION) {
@@ -549,6 +1230,7 @@ class QingPingAccessibilityService : AccessibilityService() {
             return
         }
 
+        val rootWindowId = root.windowId
         val (screenW, screenH) = getRealScreenSize()
         val fresh = AccessibilityNodeMapper.capture(root)
         val blockedByFreshTree = try {
@@ -574,21 +1256,25 @@ class QingPingAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 6. Dispatch tap gesture and record stats only upon gesture completion
+        val snapshot = PendingActionSnapshot(
+            actionId = verificationActionCounter.incrementAndGet(),
+            sourcePackage = targetPackage,
+            sourceActivity = currentActivityName,
+            windowId = rootWindowId,
+            blockType = BlockType.OCR_SPLASH_SKIP,
+            ruleLabel = decision.ruleLabel,
+            ruleSource = RuleSource.BUILTIN,
+            actedBounds = makeTapBounds(decision.tapX, decision.tapY, screenW, screenH),
+            wasOcr = true,
+            actionElapsedMs = now
+        )
+
+        // 6. Dispatch tap gesture and verify outcome after gesture completion
         val submitted = dispatchTapGesture(
             x = decision.tapX,
             y = decision.tapY,
             done = {
-                repo.recordBlockAsync(
-                    packageName = targetPackage,
-                    blockType = BlockType.OCR_SPLASH_SKIP,
-                    ruleLabel = decision.ruleLabel,
-                    timestampMs = System.currentTimeMillis()
-                ) {
-                    GuardianForegroundService.sync(this, allowStartNew = false)
-                }
-                showSubtleToast("已执行本地OCR跳过", config.toastFeedbackEnabled)
-                coordinator.markTapResult(sessionId, true)
+                schedulePostActionVerification(snapshot, ocrSessionId = sessionId)
             },
             onCancel = {
                 coordinator.markTapResult(sessionId, false)

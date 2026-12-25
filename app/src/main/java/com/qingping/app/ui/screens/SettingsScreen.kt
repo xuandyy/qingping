@@ -59,6 +59,7 @@ import com.qingping.app.ui.MainUiState
 import com.qingping.app.ui.components.AppIconBox
 import com.qingping.app.ui.components.CobaltSwitch
 import com.qingping.app.ui.components.HairlineDivider
+import com.qingping.app.ui.components.RuleGovernanceSheet
 import com.qingping.app.ui.components.SectionLabel
 import com.qingping.app.ui.components.UtilitySurfaceCard
 import com.qingping.app.ui.theme.LocalQingPingColors
@@ -83,12 +84,20 @@ fun SettingsScreen(
     onToggleAutoStartConfirmed: (Boolean) -> Unit,
     onToggleKeepAliveNotification: (Boolean) -> Unit,
     onLoadInstalledApps: () -> Unit,
-    onToggleWhitelist: (String) -> Unit
+    onToggleWhitelist: (String) -> Unit,
+    onToggleRule: (ruleKey: String, enabled: Boolean) -> Unit,
+    onRequestImportRules: () -> Unit,
+    onClearExternalRules: () -> Unit,
+    onResetRuleGovernance: () -> Unit,
+    onExportDiagnostics: () -> Unit,
+    onClearDiagnostics: () -> Unit
 ) {
     val colors = LocalQingPingColors.current
     val haptic = LocalHapticFeedback.current
 
     var showWhitelistSheet by remember { mutableStateOf(false) }
+    var showRuleGovernanceSheet by remember { mutableStateOf(false) }
+    var showClearDiagnosticsDialog by remember { mutableStateOf(false) }
     var showRestrictedGuide by remember { mutableStateOf(false) }
     val whitelistNames = state.whitelistPreviewNames
 
@@ -356,6 +365,59 @@ fun SettingsScreen(
 
         item {
             Column {
+                SectionLabel("规则治理与外部导入")
+                UtilitySurfaceCard {
+                    val ruleSummary = buildString {
+                        append("内置 ${state.ruleState.builtinCount} 条 · 外部 ${state.ruleState.externalCount} 条 · 已禁用 ${state.ruleState.disabledCount} 条")
+                        if (state.ruleState.conflictCount > 0) {
+                            append(" · 冲突 ${state.ruleState.conflictCount} 条")
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showRuleGovernanceSheet = true
+                            }
+                            .padding(horizontal = 16.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (state.ruleState.externalCount > 0) {
+                                    "当前生效 ${state.ruleState.activeCount} 条规则（含外部规则）"
+                                } else {
+                                    "当前生效 ${state.ruleState.activeCount} 条开屏规则"
+                                },
+                                color = colors.inkPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = ruleSummary,
+                                color = colors.inkSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = "管理 ›",
+                            color = colors.cobalt,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Column {
                 SectionLabel("后台与隐私")
                 UtilitySurfaceCard {
                     Row(
@@ -440,6 +502,76 @@ fun SettingsScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "隐私诊断日志",
+                                color = colors.inkPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "本地保留 ${state.diagnosticCount} 条脱敏诊断（最多 7 天 / 500 条，不含页面文字与截图）",
+                                color = colors.inkSecondary,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 36.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.cobaltSoft)
+                                    .border(1.dp, colors.cobalt.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onExportDiagnostics()
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "导出脱敏日志",
+                                    color = colors.cobalt,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            val canClearLogs = state.diagnosticCount > 0
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 36.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (canClearLogs) colors.subtleBlock else colors.subtleBlock.copy(alpha = 0.55f))
+                                    .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                                    .clickable(enabled = canClearLogs) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showClearDiagnosticsDialog = true
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "清空日志",
+                                    color = if (canClearLogs) colors.danger else colors.inkTertiary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                    HairlineDivider()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
@@ -467,6 +599,50 @@ fun SettingsScreen(
             appResolver = appResolver,
             onDismiss = { showWhitelistSheet = false },
             onToggleWhitelist = onToggleWhitelist
+        )
+    }
+
+    if (showRuleGovernanceSheet) {
+        RuleGovernanceSheet(
+            ruleState = state.ruleState,
+            appResolver = appResolver,
+            onDismiss = { showRuleGovernanceSheet = false },
+            onToggleRule = onToggleRule,
+            onRequestImportRules = onRequestImportRules,
+            onClearExternalRules = onClearExternalRules,
+            onResetRuleGovernance = onResetRuleGovernance
+        )
+    }
+
+    if (showClearDiagnosticsDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearDiagnosticsDialog = false },
+            containerColor = colors.surface,
+            titleContentColor = colors.inkPrimary,
+            textContentColor = colors.inkSecondary,
+            title = { Text("清空本地脱敏诊断日志？", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Text(
+                    text = "将删除本地保留的 ${state.diagnosticCount} 条脱敏诊断记录，不影响拦截统计与规则设置。",
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        showClearDiagnosticsDialog = false
+                        onClearDiagnostics()
+                    }
+                ) {
+                    Text("确认清空", color = colors.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDiagnosticsDialog = false }) {
+                    Text("取消", color = colors.inkSecondary)
+                }
+            }
         )
     }
 }

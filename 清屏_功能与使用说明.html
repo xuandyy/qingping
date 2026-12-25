@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light dark" />
-  <title>清屏 v1.0.7 · 功能与使用说明</title>
+  <title>清屏 v1.1.0 · 功能与使用说明</title>
   <style>
     :root {
       --canvas: #F5F7FA;
@@ -1003,14 +1003,14 @@
 <body>
   <nav class="toc-wrap" aria-label="文档快速目录">
     <div class="toc-inner">
-      <span class="toc-brand">清屏 v1.0.7</span>
+      <span class="toc-brand">清屏 v1.1.0</span>
       <a class="toc-link" href="#positioning">产品定位</a>
       <a class="toc-link" href="#dual-layer">双层跳过机制</a>
       <a class="toc-link" href="#reconnect">断连排查与自动重连</a>
       <a class="toc-link" href="#keepalive">保活与受限设置</a>
       <a class="toc-link" href="#privacy">隐私与零联网清单</a>
       <a class="toc-link" href="#faq">FAQ 与能力边界</a>
-      <a class="toc-link" href="#changelog">v1.0.7 更新说明</a>
+      <a class="toc-link" href="#changelog">v1.1.0 更新说明</a>
     </div>
   </nav>
 
@@ -1032,7 +1032,7 @@
           </div>
         </div>
         <div class="meta-tags">
-          <span class="pill cobalt">v1.0.7</span>
+          <span class="pill cobalt">v1.1.0</span>
           <span class="pill green">零联网权限</span>
           <span class="pill">纯本地单文件文档</span>
         </div>
@@ -1052,7 +1052,7 @@
         <div class="spec-item">
           <div class="spec-label">处理器架构</div>
           <div class="spec-value">arm64-v8a</div>
-          <div class="spec-note">仅 64 位现代安卓设备</div>
+          <div class="spec-note">R8 压缩瘦身 · 仅 64 位设备</div>
         </div>
         <div class="spec-item">
           <div class="spec-label">数据与网络</div>
@@ -1082,6 +1082,7 @@
             <li><strong>广泛覆盖标准与半自定义开屏：</strong>内置 24 款主流应用专属规则、5 类通用关键词及多套通用开屏模板，覆盖标准跳过、倒计时跳过、右下角独立跳过（如底部白描边/暗底胶囊）与官方自推活动倒计时等场景。</li>
             <li><strong>防误点与冷却保护：</strong>内置排除词过滤（跳过此步骤、跳过登录、跳过片头等不点）、1.5 秒防连点冷却，遇到“跳过 / VIP 去广告”连体布局或受保护界面时主动放弃点击。</li>
             <li><strong>误触跳转双重防护：</strong>开屏保护窗内自动取消外部跳转确认弹窗（自动放行支付宝、微信、云闪付、银行等支付与常用安全目标）；刚进应用前 4 秒（首页可调 2 / 4 / 6 秒）若被意外拉往陌生第三方应用，自动执行返回拉回；正常选图、选文件与返回聊天不误拉回。</li>
+            <li><strong>后台切回广告跳过（热切开屏）：</strong>从后台或锁屏返回应用后，重开 <strong>5 秒热切开屏检测窗</strong>，自动隔离系统选图/选文件与正常返回场景，且<strong>不扩大误触拉回范围</strong>。</li>
           </ul>
         </article>
 
@@ -1095,6 +1096,7 @@
           <ul class="clean-list">
             <li><strong>严格按需短暂触发：</strong>仅在进入应用后的 7 秒开屏保护窗内，且第一层无障碍未命中时短暂抓取画面分析（单次启动最多 3 帧、帧间隔 ≥ 1.15 秒），绝不在日常使用中持续截屏。</li>
             <li><strong>三重证据交叉核验：</strong>必须同时结合「跳过/倒计时文字 + 广告证据（广告标识/活动引导等）+ 按钮形状/描边像素轮廓（胶囊、圆角矩形、圆形进度环、白描边/暗底胶囊）」，并排除常规底部导航与付费/VIP 邻接文字；<strong>证据不足宁可漏拦也绝不误触</strong>。</li>
+            <li><strong>微信/支付宝小程序开屏补查：</strong>进入小程序容器时，仅针对<strong>左上角广告出口</strong>做局部放大识别并<strong>硬排除右上角退出胶囊</strong>；必须同时满足「跳过语义 + 广告标识 + ≥2 秒短倒计时」，且自动避让支付、登录与验证界面。</li>
             <li><strong>纯本地零留存 + 自动释放内存：</strong>使用安装包内置的 ML Kit 中文离线模型，画面仅在内存中处理并用完立即回收释放，<strong>不保存截图、不写日志、不存页面文字、不上传</strong>；闲置 2 分钟或关闭功能/无障碍服务时自动卸载模型释放内存。</li>
           </ul>
         </article>
@@ -1108,8 +1110,8 @@
         <div class="flow-strip">
           <div class="flow-step">
             <div class="flow-num">STEP 1</div>
-            <div class="flow-title">进入应用 · 开启 7 秒窗口</div>
-            <div class="flow-desc">检查白名单与受保护页面信号，命中受保护界面立即停止。</div>
+            <div class="flow-title">进入应用 · 开启检测窗</div>
+            <div class="flow-desc">冷启动 7 秒、后台热切 5 秒；检查白名单与受保护页面信号，命中受保护界面立即停止。</div>
           </div>
           <div class="flow-step">
             <div class="flow-num">STEP 2</div>
@@ -1123,15 +1125,47 @@
           </div>
           <div class="flow-step">
             <div class="flow-num">STEP 4</div>
-            <div class="flow-title">多重门控 → 点击或放弃</div>
-            <div class="flow-desc">文字 + 广告证据 + 按钮轮廓全部满足才点击；否则安全放弃。</div>
+            <div class="flow-title">多重门控 → 点击与复查</div>
+            <div class="flow-desc">证据全部满足才点击，随后复查结果决定是否计入统计；证据不足则安全放弃。</div>
           </div>
         </div>
       </div>
 
       <div class="callout info" style="margin-top: 14px;">
-        <div class="callout-title">按应用统计与真实图标（纯本地 SQLite）</div>
-        拦截统计支持按 <strong>今日 / 近 7 天 / 全部</strong> 查看，并直接展示各应用的真实系统图标。单应用明细会清楚区分「开屏跳过」「本地OCR跳过」「弹窗拦截」「误触拉回」，且只保存预设规则说明、<strong>不保存任何页面文字</strong>；未完成或被取消的手势不计入次数，随时支持单应用或全量清空。
+        <div class="callout-title">点后结果复查与真实统计口径（纯本地 SQLite）</div>
+        每次执行跳过或弹窗取消后，清屏会进行短暂的<strong>点后结果复查</strong>，自动区分<strong>「已确认跳过 / 未生效 / 疑似误点 / 待确认」</strong>四类状态；首页总拦截数与节省时间<strong>只计入已确认拦截，绝不虚报</strong>，未生效与疑似误点保留在单应用明细中供排查。拦截统计支持按 <strong>今日 / 近 7 天 / 全部</strong> 查看并展示真实系统图标，明细区分「开屏跳过」「本地OCR跳过」「弹窗拦截」「误触拉回」，只保存预设规则说明、<strong>不保存任何页面文字</strong>；未完成或被取消的手势不计数，随时支持单应用或全量清空。
+      </div>
+
+      <div class="grid-2" style="margin-top: 14px;">
+        <div class="card">
+          <div class="card-pad">
+            <div class="layer-head">
+              <span class="layer-badge l1">设置 · 规则治理</span>
+              <span class="pill">纯离线导入</span>
+            </div>
+            <h3 style="margin: 0 0 8px; font-size: 16px;">规则治理与清屏原生 JSON 外部导入</h3>
+            <ul class="clean-list">
+              <li><strong>离线导入与冲突提示：</strong>在「设置 → 规则治理与外部导入」通过系统文件选择器离线导入<strong>清屏原生 JSON</strong> 规则包，导入前给出冲突覆写提示（同包名外部优先，禁用后自动回退内置）。</li>
+              <li><strong>单条启停与恢复默认：</strong>支持内置与外部规则逐条启停及一键恢复默认，方便按个人习惯微调。</li>
+              <li><strong>硬性安全底线不可覆写：</strong>严格拒绝<strong>固定坐标点击（<code>tapPoint</code>）</strong>、高危词及受保护系统/支付包名，<strong>内置排除词与支付安全保护不可被外部规则覆写</strong>。</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-pad">
+            <div class="layer-head">
+              <span class="layer-badge l2">设置 · 本地排查</span>
+              <span class="pill">零页面文字</span>
+            </div>
+            <h3 style="margin: 0 0 8px; font-size: 16px;">隐私脱敏诊断日志导出</h3>
+            <ul class="clean-list">
+              <li><strong>环形定量留存：</strong>本地环形保留最多 <strong>7 天 / 500 条</strong>脱敏状态码与事件摘要，帮助定位漏拦、未生效或断连原因。</li>
+              <li><strong>严格隐私脱敏：</strong>诊断日志<strong>不含任何页面文字、截图或文件路径</strong>，纯本机存储、不申请网络权限。</li>
+              <li><strong>离线导出与清空：</strong>支持通过系统文件选择器离线导出排查文件，也可随时一键清空本地诊断记录。</li>
+            </ul>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -1185,8 +1219,8 @@
       </div>
 
       <div class="callout good" style="margin-top: 14px;">
-        <div class="callout-title">自动重连的严格安全边界</div>
-        授予 <code>WRITE_SECURE_SETTINGS</code> 后，清屏仅在<strong>重新打开应用或开机恢复检测到无障碍断连</strong>时自动尝试重连（也可在首页或设置页手动点击「立即自动重连」）。重连过程会<strong>严格保留手机上其它已开启的无障碍服务</strong>；如果用户主动在系统设置里关闭了「清屏」无障碍开关，清屏<strong>绝不会越权替你打开</strong>。整个过程完全在本地完成，不新增任何网络权限。
+        <div class="callout-title">自动重连的严格安全边界与防静默失效兜底</div>
+        授予 <code>WRITE_SECURE_SETTINGS</code> 后，清屏仅在<strong>重新打开应用或开机恢复检测到无障碍断连</strong>时自动尝试重连（也可在首页或设置页手动点击「立即自动重连」）。重连过程会<strong>严格保留手机上其它已开启的无障碍服务</strong>；如果用户主动在系统设置里关闭了「清屏」无障碍开关，清屏<strong>绝不会越权替你打开</strong>。此外，针对覆盖升级后部分系统可能省略无障碍连接回调（<code>onServiceConnected</code>）的问题，清屏内置<strong>防静默失效兜底</strong>，在收到事件时自动补全初始化，避免“开关亮着却未生效”。整个过程完全在本地完成，不新增任何网络权限。
       </div>
     </section>
 
@@ -1455,6 +1489,11 @@
           </table>
         </div>
       </div>
+
+      <div class="callout info" style="margin-top: 14px;">
+        <div class="callout-title">正式版 R8 体积压缩与防误删保障</div>
+        正式版开启 <strong>R8 代码压缩与资源裁剪瘦身</strong>（仅打包 <code>arm64-v8a</code> 原生库），并内置防误删保护规则与离线构建核验，在压缩安装包体积的同时确保无障碍服务、本地 OCR（ML Kit 反射注册器）、Shizuku 通信关键类完整，以及零网络权限与 DataTransport 遥测移除门禁持续生效。
+      </div>
     </section>
 
     <!-- 05 常见问题与能力边界 -->
@@ -1485,6 +1524,11 @@
                 <td><strong>自绘开屏广告（本地 OCR）</strong></td>
                 <td><span class="badge opt">可选 · Android 11+</span></td>
                 <td>默认关闭，需知情开启。通过文字 + 广告证据 + 按钮形状/描边多重确认；不保证覆盖所有自绘广告，但严格避免误触正常页面。</td>
+              </tr>
+              <tr>
+                <td><strong>后台切回与小程序开屏</strong></td>
+                <td><span class="badge ok">有限支持</span></td>
+                <td>后台切回启用 5 秒热切检测窗，隔离系统选图/选文件且不扩大误触拉回；微信/支付宝小程序仅识别左上角广告出口（跳过语义 + 广告标识 + ≥2 秒短倒计时），硬排除右上角退出胶囊，遇支付/登录/验证页自动避让。</td>
               </tr>
               <tr>
                 <td><strong>纯图形无文字 / 强防自动化广告</strong></td>
@@ -1563,8 +1607,22 @@
       <div class="card">
         <div class="release-block">
           <div class="release-head">
-            <span class="release-ver">v1.0.7</span>
+            <span class="release-ver">v1.1.0</span>
             <span class="pill cobalt">当前版本</span>
+          </div>
+          <ul class="clean-list">
+            <li><strong>后台切回广告跳过与小程序开屏补查：</strong>从后台或锁屏返回应用后开启 5 秒热切开屏检测窗，隔离系统选图/选文件场景且不扩大误触拉回范围；新增微信/支付宝小程序开屏本地 OCR 补查，仅识别左上角广告出口并硬排除右上角退出胶囊，要求同时满足跳过语义、广告标识与 ≥2 秒短倒计时，自动跳过支付、登录与验证页面。</li>
+            <li><strong>点后结果复查与真实统计口径：</strong>执行跳过或弹窗取消后新增点后结果复查，区分「已确认跳过 / 未生效 / 疑似误点 / 待确认」；首页总数与节省时间只计入已确认拦截，绝不虚报，未生效与疑似误点保留在单应用明细中供排查。</li>
+            <li><strong>规则治理与清屏原生 JSON 外部导入：</strong>设置页新增「规则治理与外部导入」，支持通过系统文件选择器纯离线导入清屏原生 JSON 规则包并预览冲突覆写提示，支持单条启停（禁用后自动回退内置）与一键恢复默认；严格拒绝固定坐标（<code>tapPoint</code>）、高危词及受保护系统/支付包名，内置排除词与支付安全保护不可覆写。</li>
+            <li><strong>隐私脱敏诊断日志导出：</strong>设置页新增诊断日志查看、离线导出与一键清空，本地环形保留最多 7 天 / 500 条脱敏状态码，不含页面文字、截图或文件路径，继续坚持零网络权限与纯离线运行。</li>
+            <li><strong>防静默失效兜底与正式版体积压缩：</strong>针对覆盖升级后部分系统省略连接回调的情况新增自动补初始化兜底，防止无障碍静默失效；正式版开启 R8 代码压缩与资源裁剪瘦身（仅打包 <code>arm64-v8a</code>），并内置防误删保护与离线发布核验。</li>
+          </ul>
+        </div>
+
+        <div class="release-block">
+          <div class="release-head">
+            <span class="release-ver">v1.0.7</span>
+            <span class="pill">历史版本</span>
           </div>
           <ul class="clean-list">
             <li><strong>未安装 Shizuku 一键官方安装引导：</strong>在「设置 → 断连自动重连」未检测到 Shizuku 时，按钮改为「获取 Shizuku（免电脑授权）」，点击弹出清晰的安装指引对话框，支持一键调起系统浏览器前往 Shizuku 官网或 GitHub 发布页、在本地应用商店查找，以及安装完成后一键刷新检测。全程不新增任何联网权限（无 <code>INTERNET</code>）与应用内安装权限（无 <code>REQUEST_INSTALL_PACKAGES</code>），不内置第三方安装包。</li>
@@ -1597,7 +1655,7 @@
     </section>
 
     <footer>
-      <span>清屏（<code>com.qingping.app</code>）· v1.0.7 功能与使用说明</span>
+      <span>清屏（<code>com.qingping.app</code>）· v1.1.0 功能与使用说明</span>
       <span>单文件离线文档 · 无外部依赖 · 支持手机/电脑阅读与直接打印</span>
     </footer>
   </main>

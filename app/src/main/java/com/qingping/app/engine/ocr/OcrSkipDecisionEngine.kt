@@ -106,6 +106,11 @@ class OcrSkipDecisionEngine {
             return OcrMatchDecision.NoAction("protected_ui_detected")
         }
 
+        // 2b. Dedicated strict top-left ad-exit evaluation for WeChat / Alipay mini-program hosts
+        if (context.isMiniProgramHost) {
+            return evaluateMiniProgram(context, normalizedBlocks)
+        }
+
         // 3. Extract candidates and hard-veto ambiguous multi-candidate screens
         val resolvedCandidates = resolveCandidates(
             textBlocks = context.textBlocks,
@@ -309,6 +314,420 @@ class OcrSkipDecisionEngine {
             ruleLabel = ruleLabel,
             evidenceTags = evidenceTags
         )
+    }
+
+    private fun evaluateMiniProgram(
+        context: OcrScreenContext,
+        normalizedBlocks: List<NormalizedBlock>
+    ): OcrMatchDecision {
+        val screenWidth = context.screenWidth
+        val screenHeight = context.screenHeight
+
+        // Hard-exclude any block inside the top-right mini-program exit capsule zone or matching
+        // host capsule words so they can never be selected as candidates or evidence.
+        val eligibleBlocks = normalizedBlocks.filter { item ->
+            item.block.bounds.isValid &&
+                !isInMiniProgramCapsuleZone(item.block.bounds, screenWidth, screenHeight) &&
+                !containsMiniProgramCapsuleWord(item.compact, item.normalized)
+        }
+        if (eligibleBlocks.isEmpty()) {
+            return OcrMatchDecision.NoAction("miniprogram_no_eligible_blocks")
+        }
+
+        val resolvedCandidates = resolveMiniProgramCandidates(
+            eligibleBlocks = eligibleBlocks,
+            allNormalizedBlocks = normalizedBlocks,
+            screenWidth = screenWidth,
+            screenHeight = screenHeight
+        )
+        if (resolvedCandidates.isEmpty()) {
+            return OcrMatchDecision.NoAction("miniprogram_no_skip_candidate")
+        }
+        if (hasAmbiguousMultipleCandidates(resolvedCandidates)) {
+            return OcrMatchDecision.NoAction("miniprogram_ambiguous_multiple_candidates")
+        }
+
+        val resolved = resolvedCandidates.first()
+        val candidate = resolved.candidate
+        val shape = resolveShape(context, resolved)
+
+        if (isDangerouslyCloseToCommercialText(
+                resolved = resolved,
+                shape = shape,
+                normalizedBlocks = normalizedBlocks,
+                screenWidth = screenWidth,
+                screenHeight = screenHeight
+            )
+        ) {
+            return OcrMatchDecision.NoAction("dangerous_adjacent_commercial_text")
+        }
+
+        // Evidence 2: require an explicit independent "广告" badge in the same top-left header cluster.
+        val independentAdBadge = eligibleBlocks.firstOrNull { item ->
+            item.block.id !in resolved.constituentBlockIds &&
+                isInMiniProgramTopLeftZone(item.block.bounds, screenWidth, screenHeight) &&
+                isInSameMiniProgramHeaderCluster(candidate.bounds, item.block.bounds, screenWidth, screenHeight) &&
+                isMiniProgramIndependentAdBadge(item.compact, item.normalized)
+        } ?: return OcrMatchDecision.NoAction("miniprogram_missing_ad_badge")
+
+        // Evidence 3: require a valid adjacent short countdown with remaining seconds >= 2 (2..9s).
+        val candidateCountdownNumbers = extractCountdownNumbers(candidate.normalizedText)
+        val hasValidCountdown = if (candidateCountdownNumbers.isNotEmpty()) {
+            when {
+                candidateCountdownNumbers.any { it < MINI_PROGRAM_MIN_COUNTDOWN_SECONDS } -> {
+                    return OcrMatchDecision.NoAction("miniprogram_countdown_too_short")
+                }
+
+                candidateCountdownNumbers.any { it in MINI_PROGRAM_MIN_COUNTDOWN_SECONDS..MINI_PROGRAM_MAX_COUNTDOWN_SECONDS } -> {
+                    true
+                }
+
+                else -> {
+                    return OcrMatchDecision.NoAction("miniprogram_countdown_out_of_range")
+                }
+            }
+        } else {
+            val adjacentNumbers = eligibleBlocks
+                .asSequence()
+                .filter { item ->
+                    item.block.id !in resolved.constituentBlockIds &&
+                        isInMiniProgramTopLeftZone(item.block.bounds, screenWidth, screenHeight) &&
+                        isInSameMiniProgramHeaderCluster(candidate.bounds, item.block.bounds, screenWidth, screenHeight) &&
+                        isMiniProgramCountdownCarrier(item.compact, item.normalized)
+                }
+                .flatMap { item -> extractCountdownNumbers(item.normalized).asSequence() }
+                .toList()
+
+            when {
+                adjacentNumbers.isEmpty() -> {
+                    return OcrMatchDecision.NoAction("miniprogram_missing_countdown")
+                }
+
+                adjacentNumbers.any { it in MINI_PROGRAM_MIN_COUNTDOWN_SECONDS..MINI_PROGRAM_MAX_COUNTDOWN_SECONDS } -> {
+                    true
+                }
+
+                adjacentNumbers.any { it < MINI_PROGRAM_MIN_COUNTDOWN_SECONDS } -> {
+                    return OcrMatchDecision.NoAction("miniprogram_countdown_too_short")
+                }
+
+                else -> {
+                    return OcrMatchDecision.NoAction("miniprogram_countdown_out_of_range")
+                }
+            }
+        }
+
+        if (!hasValidCountdown) {
+            return OcrMatchDecision.NoAction("miniprogram_missing_countdown")
+        }
+
+        // Compute safe tap point strictly inside top-left ad exit zone without overlapping the ad badge.
+        val validatedContainer = shape?.containerBounds?.takeIf { container ->
+            container.isValid &&
+                isInMiniProgramTopLeftZone(container, screenWidth, screenHeight) &&
+                !isInMiniProgramCapsuleZone(container, screenWidth, screenHeight) &&
+                container.width <= screenWidth * MAX_BUTTON_WIDTH_RATIO &&
+                container.height <= screenHeight * MAX_BUTTON_HEIGHT_RATIO &&
+                container.containsPoint(candidate.bounds.centerX, candidate.bounds.centerY) &&
+                !container.intersects(independentAdBadge.block.bounds)
+        }
+
+        val tapX = validatedContainer?.centerX ?: candidate.bounds.centerX
+        val tapY = validatedContainer?.centerY ?: candidate.bounds.centerY
+
+        if (tapX > (screenWidth * MINI_PROGRAM_TOP_LEFT_MAX_RIGHT_RATIO).toInt() ||
+            (tapX >= (screenWidth * MINI_PROGRAM_CAPSULE_MIN_LEFT_RATIO).toInt() &&
+                tapY <= (screenHeight * MINI_PROGRAM_CAPSULE_MAX_TOP_RATIO).toInt())
+        ) {
+            return OcrMatchDecision.NoAction("miniprogram_tap_out_of_top_left_zone")
+        }
+
+        val evidenceTags = buildSet {
+            add("miniprogram_host")
+            add("top_left_ad_exit")
+            add("independent_ad_badge")
+            add("countdown_ge_2s")
+            add("kind:${candidate.kind.name.lowercase()}")
+            if (shape != null && shape.isStrongButtonShape) add("shape:${shape.shapeKind.name.lowercase()}")
+            add(if (validatedContainer != null) "tap_container_center" else "tap_text_center")
+        }
+
+        return OcrMatchDecision.TapTarget(
+            tapX = tapX,
+            tapY = tapY,
+            matchedBlockId = candidate.id,
+            ruleLabel = "OCR:小程序广告跳过",
+            evidenceTags = evidenceTags
+        )
+    }
+
+    private fun resolveMiniProgramCandidates(
+        eligibleBlocks: List<NormalizedBlock>,
+        allNormalizedBlocks: List<NormalizedBlock>,
+        screenWidth: Int,
+        screenHeight: Int
+    ): List<ResolvedCandidate> {
+        val topLeftSorted = eligibleBlocks
+            .filter { isInMiniProgramTopLeftZone(it.block.bounds, screenWidth, screenHeight) }
+            .sortedWith(
+                compareBy<NormalizedBlock> { it.block.bounds.top }
+                    .thenBy { it.block.bounds.left }
+                    .thenBy { it.block.id }
+            )
+        if (topLeftSorted.isEmpty()) return emptyList()
+
+        val consumedIds = HashSet<Int>()
+        val results = ArrayList<ResolvedCandidate>()
+
+        // Pass 1: merge closely adjacent same-row skip/close + countdown tokens in top-left zone.
+        for (i in topLeftSorted.indices) {
+            val left = topLeftSorted[i]
+            if (left.block.id in consumedIds) continue
+            if (!isCompactTokenBounds(left.block.bounds, screenWidth, screenHeight)) continue
+
+            val leftIsSkipWord = isMergeableSkipWord(left.compact)
+            val leftIsCountdown = isMiniProgramMergeableCountdownToken(left.compact)
+            if (!leftIsSkipWord && !leftIsCountdown) continue
+
+            var bestPartner: NormalizedBlock? = null
+            var bestSeparator: NormalizedBlock? = null
+            var bestGap = Int.MAX_VALUE
+
+            for (j in topLeftSorted.indices) {
+                if (i == j) continue
+                val right = topLeftSorted[j]
+                if (right.block.id in consumedIds) continue
+                if (!isCompactTokenBounds(right.block.bounds, screenWidth, screenHeight)) continue
+                if (right.block.bounds.left < left.block.bounds.left) continue
+
+                val compatiblePair = (leftIsSkipWord && isMiniProgramMergeableCountdownToken(right.compact)) ||
+                    (leftIsCountdown && isMergeableSkipWord(right.compact))
+                if (!compatiblePair) continue
+
+                val gap = right.block.bounds.left - left.block.bounds.right
+                if (!isAdjacentSameRow(left.block.bounds, right.block.bounds, screenWidth, screenHeight)) {
+                    continue
+                }
+
+                val between = topLeftSorted.filter { mid ->
+                    mid.block.id != left.block.id &&
+                        mid.block.id != right.block.id &&
+                        mid.block.bounds.left >= left.block.bounds.right - 6 &&
+                        mid.block.bounds.right <= right.block.bounds.left + 6 &&
+                        isSameHorizontalBand(left.block.bounds, mid.block.bounds)
+                }
+                if (between.any { !isSeparatorToken(it.compact) }) continue
+
+                if (gap < bestGap) {
+                    bestGap = gap
+                    bestPartner = right
+                    bestSeparator = between.firstOrNull()
+                }
+            }
+
+            if (bestPartner != null) {
+                val leftClean = left.normalized.trim('|', '·', ' ')
+                val rightClean = bestPartner.normalized.trim('|', '·', ' ')
+                val combinedNormalized = normalizeText("$leftClean $rightClean")
+                val combinedCompact = combinedNormalized.replace(" ", "")
+                val classification = classifyMiniProgramCandidate(combinedNormalized, combinedCompact)
+                val unionBounds = left.block.bounds.union(bestPartner.block.bounds)
+                val pairIds = setOf(left.block.id, bestPartner.block.id)
+                if (classification != null &&
+                    isValidCandidateBounds(unionBounds, screenWidth, screenHeight) &&
+                    isInMiniProgramTopLeftZone(unionBounds, screenWidth, screenHeight) &&
+                    !formsMiniProgramExcludedPhraseWithNeighbor(
+                        bounds = unionBounds,
+                        compact = combinedCompact,
+                        allBlocks = allNormalizedBlocks,
+                        selfIds = pairIds,
+                        screenWidth = screenWidth
+                    )
+                ) {
+                    val primary = if (isMergeableSkipWord(left.compact)) left else bestPartner
+                    val ids = buildSet {
+                        add(left.block.id)
+                        add(bestPartner.block.id)
+                        if (bestSeparator != null) add(bestSeparator.block.id)
+                    }
+                    consumedIds.addAll(ids)
+                    results.add(
+                        ResolvedCandidate(
+                            candidate = SkipCandidate(
+                                id = primary.block.id,
+                                normalizedText = combinedNormalized,
+                                bounds = unionBounds,
+                                kind = classification.kind,
+                                hasCountdown = classification.hasCountdown
+                            ),
+                            constituentBlockIds = ids
+                        )
+                    )
+                }
+            }
+        }
+
+        // Pass 2: evaluate remaining single blocks in top-left zone.
+        for (item in topLeftSorted) {
+            if (item.block.id in consumedIds) continue
+            val bounds = item.block.bounds
+            if (!isValidCandidateBounds(bounds, screenWidth, screenHeight)) continue
+            if (!isInMiniProgramTopLeftZone(bounds, screenWidth, screenHeight)) continue
+
+            val classification = classifyMiniProgramCandidate(item.normalized, item.compact) ?: continue
+            if (formsMiniProgramExcludedPhraseWithNeighbor(
+                    bounds = bounds,
+                    compact = item.compact,
+                    allBlocks = allNormalizedBlocks,
+                    selfIds = setOf(item.block.id),
+                    screenWidth = screenWidth
+                )
+            ) {
+                continue
+            }
+
+            results.add(
+                ResolvedCandidate(
+                    candidate = SkipCandidate(
+                        id = item.block.id,
+                        normalizedText = item.normalized,
+                        bounds = bounds,
+                        kind = classification.kind,
+                        hasCountdown = classification.hasCountdown
+                    ),
+                    constituentBlockIds = setOf(item.block.id)
+                )
+            )
+        }
+
+        return results
+    }
+
+    private fun classifyMiniProgramCandidate(
+        normalized: String,
+        compact: String
+    ): Classification? {
+        if (normalized.isEmpty() || normalized.length > MAX_CANDIDATE_TEXT_LEN) return null
+        if (containsExcludedPhrase(normalized) || containsExcludedPhrase(compact)) return null
+        if (containsMiniProgramCapsuleWord(compact, normalized)) return null
+
+        if (MINI_PROGRAM_EXPLICIT_AD_SKIP_REGEX.matches(normalized) ||
+            MINI_PROGRAM_EXPLICIT_AD_SKIP_REGEX.matches(compact)
+        ) {
+            return Classification(CandidateKind.EXPLICIT_AD_SKIP, DIGIT_REGEX.containsMatchIn(compact))
+        }
+
+        if (MINI_PROGRAM_SKIP_WITH_COUNTDOWN_REGEX.matches(normalized) ||
+            MINI_PROGRAM_SKIP_WITH_COUNTDOWN_REGEX.matches(compact)
+        ) {
+            return Classification(CandidateKind.SKIP_WITH_COUNTDOWN, hasCountdown = true)
+        }
+
+        if (MINI_PROGRAM_PLAIN_SKIP_OR_CLOSE_REGEX.matches(normalized)) {
+            return Classification(CandidateKind.PLAIN_SKIP, hasCountdown = false)
+        }
+
+        return null
+    }
+
+    private fun isInMiniProgramCapsuleZone(
+        bounds: OcrRect,
+        screenWidth: Int,
+        screenHeight: Int
+    ): Boolean {
+        return bounds.left >= screenWidth * MINI_PROGRAM_CAPSULE_MIN_LEFT_RATIO &&
+            bounds.top <= screenHeight * MINI_PROGRAM_CAPSULE_MAX_TOP_RATIO
+    }
+
+    private fun isInMiniProgramTopLeftZone(
+        bounds: OcrRect,
+        screenWidth: Int,
+        screenHeight: Int
+    ): Boolean {
+        return bounds.isValid &&
+            isInsideScreen(bounds, screenWidth, screenHeight) &&
+            bounds.right <= screenWidth * MINI_PROGRAM_TOP_LEFT_MAX_RIGHT_RATIO &&
+            bounds.top >= screenHeight * MINI_PROGRAM_TOP_LEFT_MIN_TOP_RATIO &&
+            bounds.bottom <= screenHeight * MINI_PROGRAM_TOP_LEFT_MAX_BOTTOM_RATIO
+    }
+
+    private fun isInSameMiniProgramHeaderCluster(
+        candidateBounds: OcrRect,
+        otherBounds: OcrRect,
+        screenWidth: Int,
+        screenHeight: Int
+    ): Boolean {
+        val verticalDelta = abs(candidateBounds.centerY - otherBounds.centerY)
+        if (verticalDelta > screenHeight * MINI_PROGRAM_CLUSTER_MAX_DY_RATIO) {
+            return false
+        }
+        val horizontalGap = maxOf(
+            0,
+            maxOf(otherBounds.left - candidateBounds.right, candidateBounds.left - otherBounds.right)
+        )
+        return horizontalGap <= screenWidth * MINI_PROGRAM_CLUSTER_MAX_DX_RATIO
+    }
+
+    private fun isMiniProgramIndependentAdBadge(compact: String, normalized: String): Boolean {
+        if (compact.isEmpty() || compact.length > MINI_PROGRAM_AD_BADGE_MAX_LEN) return false
+        if (!compact.contains("广告")) return false
+        if (isAntiAdPhrase(compact)) return false
+        if (containsExcludedPhrase(compact) || containsExcludedPhrase(normalized)) return false
+        if (containsMiniProgramCapsuleWord(compact, normalized)) return false
+        if (compact.contains("跳过") || compact.contains("关闭") || compact.contains("skip", ignoreCase = true)) {
+            return false
+        }
+        return true
+    }
+
+    private fun isMiniProgramCountdownCarrier(compact: String, normalized: String): Boolean {
+        if (MINI_PROGRAM_COUNTDOWN_TOKEN_REGEX.matches(compact)) return true
+        return isMiniProgramIndependentAdBadge(compact, normalized) && DIGIT_REGEX.containsMatchIn(compact)
+    }
+
+    private fun isMiniProgramMergeableCountdownToken(compact: String): Boolean {
+        return MINI_PROGRAM_COUNTDOWN_TOKEN_REGEX.matches(compact)
+    }
+
+    private fun extractCountdownNumbers(text: String): List<Int> {
+        return FULL_NUMBER_REGEX.findAll(text)
+            .mapNotNull { match -> match.value.toIntOrNull() }
+            .toList()
+    }
+
+    private fun containsMiniProgramCapsuleWord(compact: String, normalized: String): Boolean {
+        return MINI_PROGRAM_CAPSULE_WORDS.any { word ->
+            compact.contains(word, ignoreCase = true) ||
+                normalized.contains(word, ignoreCase = true)
+        }
+    }
+
+    private fun formsMiniProgramExcludedPhraseWithNeighbor(
+        bounds: OcrRect,
+        compact: String,
+        allBlocks: List<NormalizedBlock>,
+        selfIds: Set<Int>,
+        screenWidth: Int
+    ): Boolean {
+        if (formsExcludedPhraseWithNeighbor(bounds, compact, allBlocks, selfIds, screenWidth)) {
+            return true
+        }
+        val maxGap = (screenWidth * 0.045f).toInt().coerceAtLeast(24)
+        for (other in allBlocks) {
+            if (other.block.id in selfIds) continue
+            if (!isSameHorizontalBand(bounds, other.block.bounds)) continue
+            val rightGap = other.block.bounds.left - bounds.right
+            if (rightGap in -12..maxGap) {
+                val joined = compact + other.compact
+                if (containsMiniProgramCapsuleWord(joined, joined)) return true
+            }
+            val leftGap = bounds.left - other.block.bounds.right
+            if (leftGap in -12..maxGap) {
+                val joined = other.compact + compact
+                if (containsMiniProgramCapsuleWord(joined, joined)) return true
+            }
+        }
+        return false
     }
 
     private fun resolveCandidates(
@@ -953,8 +1372,48 @@ class OcrSkipDecisionEngine {
         private const val MERGE_MAX_GAP_RATIO = 0.048f
         private const val COMMERCIAL_OVERLAP_TOLERANCE_RATIO = 0.006f
 
+        private const val MINI_PROGRAM_CAPSULE_MIN_LEFT_RATIO = 0.52f
+        private const val MINI_PROGRAM_CAPSULE_MAX_TOP_RATIO = 0.18f
+        private const val MINI_PROGRAM_TOP_LEFT_MAX_RIGHT_RATIO = 0.50f
+        private const val MINI_PROGRAM_TOP_LEFT_MIN_TOP_RATIO = 0.015f
+        private const val MINI_PROGRAM_TOP_LEFT_MAX_BOTTOM_RATIO = 0.26f
+        private const val MINI_PROGRAM_CLUSTER_MAX_DY_RATIO = 0.08f
+        private const val MINI_PROGRAM_CLUSTER_MAX_DX_RATIO = 0.30f
+        private const val MINI_PROGRAM_AD_BADGE_MAX_LEN = 10
+        private const val MINI_PROGRAM_MIN_COUNTDOWN_SECONDS = 2
+        private const val MINI_PROGRAM_MAX_COUNTDOWN_SECONDS = 9
+
         private val DIGIT_REGEX = Regex("""[0-9]""")
+        private val FULL_NUMBER_REGEX = Regex("""\d+""")
         private val COUNTDOWN_ONE_TO_NINE_REGEX = Regex("""[1-9]""")
+
+        private val MINI_PROGRAM_EXPLICIT_AD_SKIP_REGEX = Regex(
+            pattern = """^(\d{1,2}\s*[sS秒]?\s*[|·]?\s*)?(跳过广告|关闭广告|跳过开屏)(\s*[|·]?\s*\(?\d{1,2}\s*[sS秒]?\)?)?$""",
+            option = RegexOption.IGNORE_CASE
+        )
+
+        private val MINI_PROGRAM_SKIP_WITH_COUNTDOWN_REGEX = Regex(
+            pattern = """^(\d{1,2}\s*[sS秒]?\s*[|·]?\s*(跳过|关闭|\bskip\b)|(跳过|关闭|\bskip\b)\s*[|·]?\s*\(?\d{1,2}\s*[sS秒]?\)?)$""",
+            option = RegexOption.IGNORE_CASE
+        )
+
+        private val MINI_PROGRAM_PLAIN_SKIP_OR_CLOSE_REGEX = Regex(
+            pattern = """^(跳过|关闭|\bskip\b)$""",
+            option = RegexOption.IGNORE_CASE
+        )
+
+        private val MINI_PROGRAM_COUNTDOWN_TOKEN_REGEX = Regex(
+            pattern = """^[|·]?\(?\d{1,2}\s*[sS秒]?\)?[|·]?$"""
+        )
+
+        private val MINI_PROGRAM_CAPSULE_WORDS = listOf(
+            "关闭小程序",
+            "重新进入",
+            "投诉",
+            "更多",
+            "返回微信",
+            "返回支付宝"
+        )
 
         private val EXPLICIT_AD_SKIP_REGEX = Regex(
             pattern = """^([0-9]\s*[sS秒]?\s*[|·]?\s*)?(跳过广告|关闭广告|跳过开屏)(\s*[|·]?\s*\(?[0-9]\s*[sS秒]?\)?)?$""",

@@ -1,6 +1,7 @@
 package com.qingping.app
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -60,12 +61,16 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.qingping.app.service.AccessibilitySelfHealer
 import com.qingping.app.service.KeepAliveInspector
 import com.qingping.app.ui.MainViewModel
+import com.qingping.app.ui.components.RuleImportPreviewDialog
 import com.qingping.app.ui.screens.GuardScreen
 import com.qingping.app.ui.screens.SettingsScreen
 import com.qingping.app.ui.screens.StatsScreen
 import com.qingping.app.ui.theme.LocalQingPingColors
 import com.qingping.app.ui.theme.QingPingTheme
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private enum class BottomTab(val label: String) {
     GUARD("守护"),
@@ -150,6 +155,39 @@ private fun QingPingRoot(viewModel: MainViewModel = viewModel()) {
         }
     }
 
+    val importRulesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.previewExternalRuleFromUri(uri)
+        }
+    }
+
+    val exportLogLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportDiagnosticLogToUri(uri)
+        }
+    }
+
+    fun launchImportRules() {
+        try {
+            importRulesLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+        } catch (_: ActivityNotFoundException) {
+            showFeedback("当前系统未找到可用的文件选择器")
+        }
+    }
+
+    fun launchExportDiagnostics() {
+        try {
+            val timestamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+            exportLogLauncher.launch("qingping_diagnostic_$timestamp.json")
+        } catch (_: ActivityNotFoundException) {
+            showFeedback("当前系统未找到可用的文件保存器")
+        }
+    }
+
     fun requestOrOpenNotificationSettings() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(
@@ -208,9 +246,11 @@ private fun QingPingRoot(viewModel: MainViewModel = viewModel()) {
                     state = state,
                     onToggleMaster = { showFeedback(viewModel.setMasterEnabled(it)) },
                     onToggleSplash = { showFeedback(viewModel.setSplashSkipEnabled(it)) },
+                    onSetWarmResumeSkip = { showFeedback(viewModel.setWarmResumeSkipEnabled(it)) },
                     onSetOcrFallback = { enabled, consentAccepted ->
                         showFeedback(viewModel.setOcrFallbackEnabled(enabled, consentAccepted))
                     },
+                    onSetMiniProgramOcr = { showFeedback(viewModel.setMiniProgramOcrEnabled(it)) },
                     onToggleMistap = { showFeedback(viewModel.setMistapGuardEnabled(it)) },
                     onSelectMistapWindow = { showFeedback(viewModel.setMistapWindowSeconds(it)) },
                     onToggleToast = { showFeedback(viewModel.setToastFeedbackEnabled(it)) },
@@ -289,10 +329,27 @@ private fun QingPingRoot(viewModel: MainViewModel = viewModel()) {
                         }
                     },
                     onLoadInstalledApps = { viewModel.loadInstalledApps(forceRefresh = true) },
-                    onToggleWhitelist = { pkg -> showFeedback(viewModel.toggleWhitelist(pkg)) }
+                    onToggleWhitelist = { pkg -> showFeedback(viewModel.toggleWhitelist(pkg)) },
+                    onToggleRule = { ruleKey, enabled ->
+                        showFeedback(viewModel.setRuleEnabled(ruleKey, enabled))
+                    },
+                    onRequestImportRules = { launchImportRules() },
+                    onClearExternalRules = { showFeedback(viewModel.clearExternalRules()) },
+                    onResetRuleGovernance = { showFeedback(viewModel.resetRuleGovernance()) },
+                    onExportDiagnostics = { launchExportDiagnostics() },
+                    onClearDiagnostics = { viewModel.clearDiagnosticLogs() }
                 )
             }
         }
+    }
+
+    val pendingImportPreview = state.pendingImportPreview
+    if (pendingImportPreview != null) {
+        RuleImportPreviewDialog(
+            preview = pendingImportPreview,
+            onDismiss = { viewModel.dismissImportPreview() },
+            onConfirmImport = { viewModel.confirmExternalRuleImport() }
+        )
     }
 }
 
