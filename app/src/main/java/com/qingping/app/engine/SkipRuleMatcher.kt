@@ -35,7 +35,16 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
         option = RegexOption.IGNORE_CASE
     )
 
-    private val adActivityNames = setOf("AdActivity", "AdvertActivity", "SplashAdActivity", "AdSplashActivity")
+    private val adActivityNames = setOf(
+        "AdActivity",
+        "AdsActivity",
+        "AdvertActivity",
+        "AdvertsActivity",
+        "SplashAdActivity",
+        "SplashAdsActivity",
+        "AdSplashActivity",
+        "AdsSplashActivity"
+    )
     fun isAdActivity(name: String?): Boolean = name?.substringAfterLast('.') in adActivityNames
 
     private val closeCountdown = Regex("""^关闭\s*[0-9]\s*(?:秒|[sS])?$""")
@@ -701,7 +710,9 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
         private val LAUNCH_AD_STRONG_CUES = listOf(
             "互动跳转",
             "扭动手机",
+            "扭一扭",
             "摇动手机",
+            "晃动手机",
             "点击跳转至详情",
             "前往详情页面",
             "前往详情页"
@@ -718,7 +729,10 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
             "第三方应用",
             "互动跳转",
             "扭动手机",
+            "扭一扭",
             "摇动手机",
+            "晃动手机",
+            "点击了解更多",
             "点击跳转至详情",
             "跳转详情页",
             "前往详情页面",
@@ -730,6 +744,7 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
             "立即参加",
             "马上参与",
             "立即了解",
+            "了解更多",
             "查看详情",
             "立即体验",
             "点击试用",

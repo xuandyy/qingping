@@ -606,4 +606,33 @@ class QingPingEngineTest {
             matcher.findMatch("com.ct.client", "MainActivity", protectedNodes, 1080, 2400, true, true, true, true)
         )
     }
+
+    @Test
+    fun recognizesPluralAdActivitiesAndTwistSplashCue() {
+        val matcher = SkipRuleMatcher(testConfig())
+        for (cls in listOf("com.cainiao.wireless.AdsActivity", "SplashAdsActivity", "AdsSplashActivity", "AdvertsActivity")) {
+            assertTrue("Expected $cls to be recognized as ad activity", matcher.isAdActivity(cls))
+        }
+        assertFalse(matcher.isAdActivity("WelcomeActivity"))
+
+        // Cainiao-style twist splash ad in Layer 1
+        val twistNodes = listOf(
+            node(0, text = "跳过", bounds = UiRect(910, 120, 1030, 210)),
+            node(1, text = "扭一扭或点击了解更多", bounds = UiRect(240, 1740, 840, 1840), clickable = false),
+            node(2, text = "广告", bounds = UiRect(48, 1940, 150, 1990), clickable = false)
+        )
+        assertTrue(matcher.hasLaunchAdEvidence(twistNodes))
+        assertFalse(matcher.isSplashTemplateSafetyVetoed("com.cainiao.wireless", twistNodes, 1080, 2400))
+        val decision = matcher.findMatch(
+            packageName = "com.cainiao.wireless",
+            activityName = "com.cainiao.wireless.AdsActivity",
+            nodes = twistNodes,
+            screenWidth = 1080,
+            screenHeight = 2400,
+            splashSkipEnabled = true,
+            mistapGuardEnabled = true,
+            withinSplashWindow = true
+        )
+        assertTrue("Expected Layer 1 click on AdsActivity skip button, got $decision", decision is MatchDecision.ClickNode)
+    }
 }

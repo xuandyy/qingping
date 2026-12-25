@@ -1020,4 +1020,62 @@ class OcrFallbackEngineTest {
         )
         assertTrue("Self-promo countdown skip without strong shape must reject, got $weakShapeDecision", weakShapeDecision is OcrMatchDecision.NoAction)
     }
+
+    @Test
+    fun cainiaoBlendedLightPlainSkipMatchesOnAdActivityOrDualMotionDisclosureAndStillVetoesNormalUi() {
+        // Real-world Cainiao AdsActivity sample: top-right white circle "跳过" blended over white background text,
+        // bottom-left "广告", lower-center "扭一扭或点击了解更多"
+        val skip = OcrTextBlock(id = 1, text = "跳过", bounds = OcrRect(938, 130, 1038, 200))
+        val adBadge = OcrTextBlock(id = 2, text = "广告", bounds = OcrRect(58, 1940, 146, 1985))
+        val twistPrompt = OcrTextBlock(id = 3, text = "扭一扭或点击了解更多", bounds = OcrRect(320, 1750, 760, 1815))
+
+        // 1. Dedicated AdActivity + OCR ad badge (even if motion prompt was missed) -> TapTarget
+        val onAdActivity = engine.evaluate(
+            context(
+                blocks = listOf(skip, adBadge),
+                shapes = mapOf(1 to weakShape(ButtonShapeKind.NONE)),
+                isAdActivity = true
+            )
+        )
+        assertTrue("Expected TapTarget on AdsActivity blended plain skip, got $onAdActivity", onAdActivity is OcrMatchDecision.TapTarget)
+        assertTrue((onAdActivity as OcrMatchDecision.TapTarget).evidenceTags.contains("blended_plain_skip"))
+
+        // 2. Non-AdActivity splash with BOTH explicit ad badge AND "扭一扭或点击了解更多" -> TapTarget
+        val dualDisclosure = engine.evaluate(
+            context(
+                blocks = listOf(skip, adBadge, twistPrompt),
+                shapes = mapOf(1 to weakShape(ButtonShapeKind.NONE)),
+                isAdActivity = false
+            )
+        )
+        assertTrue("Expected TapTarget with dual badge+twist disclosure, got $dualDisclosure", dualDisclosure is OcrMatchDecision.TapTarget)
+        assertTrue((dualDisclosure as OcrMatchDecision.TapTarget).evidenceTags.contains("blended_plain_skip"))
+
+        // 3. Normal app tab bar must still veto blended plain skip even on AdActivity
+        val withTabs = engine.evaluate(
+            context(
+                blocks = listOf(
+                    skip,
+                    adBadge,
+                    twistPrompt,
+                    OcrTextBlock(id = 4, text = "首页", bounds = OcrRect(60, 2240, 180, 2320)),
+                    OcrTextBlock(id = 5, text = "我的", bounds = OcrRect(880, 2240, 1000, 2320))
+                ),
+                shapes = mapOf(1 to weakShape(ButtonShapeKind.NONE)),
+                isAdActivity = true
+            )
+        )
+        assertTrue("Normal app nav must veto blended plain skip, got $withTabs", withTabs is OcrMatchDecision.NoAction)
+
+        // 4. Plain "跳过" outside strict top corner (e.g. bottom-right) must still reject
+        val bottomRightSkip = OcrTextBlock(id = 6, text = "跳过", bounds = OcrRect(900, 2060, 1010, 2120))
+        val wrongCorner = engine.evaluate(
+            context(
+                blocks = listOf(bottomRightSkip, adBadge, twistPrompt),
+                shapes = mapOf(6 to weakShape(ButtonShapeKind.NONE)),
+                isAdActivity = true
+            )
+        )
+        assertTrue("Bottom-right blended plain skip must reject, got $wrongCorner", wrongCorner is OcrMatchDecision.NoAction)
+    }
 }
