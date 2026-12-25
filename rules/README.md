@@ -1,6 +1,6 @@
 # 外部开屏规则：哪些能安全转成清屏原生格式？
 
-**新增可选限定开屏规则包（schema v2）**：[净屏精选规则及许可](packs/clearscreen/NOTICE.md)，[下载 JSON](packs/clearscreen/splash-v2.json)。仅当前源码支持 v2，已发布的 v1.1.0 APK 不支持；不会自动更新或内置到安装包。24 个内置应用规则保持不变。
+**新增可选限定开屏规则包（schema v2）**：[净屏精选规则及许可](packs/clearscreen/NOTICE.md)，[下载 JSON](packs/clearscreen/splash-v2.json)。自 v1.1.1 起正式支持 v2（旧版 v1.1.0 APK 不支持）；不会自动更新或内置到安装包。24 个内置应用规则保持不变。
 
 ## 使用方式与范围
 
