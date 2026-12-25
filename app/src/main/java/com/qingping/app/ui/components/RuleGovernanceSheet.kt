@@ -400,12 +400,13 @@ private fun GovernedRuleRow(
     onToggle: (Boolean) -> Unit
 ) {
     val colors = LocalQingPingColors.current
-    val dimmed = !rule.enabled || rule.overriddenByExternal
+    val lockedByBuiltinConflict = rule.scopedSplash != null && rule.conflictsWithBuiltin
+    val dimmed = !rule.enabled || rule.overriddenByExternal || lockedByBuiltinConflict
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onToggle(!rule.enabled) }
+            .clickable(enabled = !lockedByBuiltinConflict) { onToggle(!rule.enabled) }
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -469,6 +470,7 @@ private fun GovernedRuleRow(
         Spacer(modifier = Modifier.width(8.dp))
         CobaltSwitch(
             checked = rule.enabled,
+            enabled = !lockedByBuiltinConflict,
             onCheckedChange = onToggle
         )
     }
@@ -608,6 +610,15 @@ fun RuleImportPreviewDialog(
                         fontWeight = FontWeight.SemiBold,
                         style = TextStyle(fontFeatureSettings = "tnum")
                     )
+
+                    if (preview.candidateBundle == null && preview.rejectedEntries.isNotEmpty()) {
+                        Text(
+                            text = "存在不合格或冲突条目，本次不会导入（限定开屏规则 v2 只要有任意一条不通过，整份文件都会被拒收）。",
+                            color = colors.pendingText,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        )
+                    }
 
                     if (preview.rejectedEntries.isNotEmpty()) {
                         Row(

@@ -50,10 +50,12 @@ class OcrFallbackEngineTest {
         isAdActivity: Boolean = false,
         hasProtectedAccessibilityNode: Boolean = false,
         width: Int = screenW,
-        height: Int = screenH
+        height: Int = screenH,
+        packageName: String = "com.example.splash",
+        activityName: String? = if (isAdActivity) "com.example.splash.SplashAdActivity" else "com.example.splash.MainActivity"
     ) = OcrScreenContext(
-        packageName = "com.example.splash",
-        activityName = if (isAdActivity) "com.example.splash.SplashAdActivity" else "com.example.splash.MainActivity",
+        packageName = packageName,
+        activityName = activityName,
         screenWidth = width,
         screenHeight = height,
         textBlocks = blocks,
@@ -472,24 +474,35 @@ class OcrFallbackEngineTest {
         assertTrue(gate.markCaptureStarted(sid, 3_650L))
         gate.markCaptureFinished(sid, succeededTap = false)
 
-        // Attempt 4 blocked by maxAttemptsPerWindow = 3
-        val capped = gate.evaluateSchedule(pkg, 5_000L)
+        // Attempt 4 (3650 + 1150 = 4800) & Attempt 5 (4800 + 1150 = 5950), uniform 1150ms interval
+        assertEquals(ScheduleDecision.DelayUntil(1_150L, sid), gate.evaluateSchedule(pkg, 3_650L))
+        assertEquals(ScheduleDecision.CaptureNow(sid), gate.evaluateSchedule(pkg, 4_800L))
+        assertTrue(gate.markCaptureStarted(sid, 4_800L))
+        gate.markCaptureFinished(sid, succeededTap = false)
+
+        assertEquals(ScheduleDecision.DelayUntil(1_150L, sid), gate.evaluateSchedule(pkg, 4_800L))
+        assertEquals(ScheduleDecision.CaptureNow(sid), gate.evaluateSchedule(pkg, 5_950L))
+        assertTrue(gate.markCaptureStarted(sid, 5_950L))
+        gate.markCaptureFinished(sid, succeededTap = false)
+
+        // Attempt 6 blocked by maxAttemptsPerWindow = 5
+        val capped = gate.evaluateSchedule(pkg, 7_100L)
         assertTrue(capped is ScheduleDecision.Skip)
         assertEquals("max_attempts_reached", (capped as ScheduleDecision.Skip).reason)
-        assertFalse(gate.markCaptureStarted(sid, 5_000L))
+        assertFalse(gate.markCaptureStarted(sid, 7_100L))
 
-        // 7000ms window cutoff
+        // 9500ms window cutoff
         val sid2 = gate.onPackageEntered(pkg, elapsedNow = 10_000L)
-        assertTrue(gate.isSessionStillValid(sid2, pkg, 16_999L))
-        assertFalse(gate.isSessionStillValid(sid2, pkg, 17_000L))
-        val expired = gate.evaluateSchedule(pkg, 17_000L)
+        assertTrue(gate.isSessionStillValid(sid2, pkg, 19_499L))
+        assertFalse(gate.isSessionStillValid(sid2, pkg, 19_500L))
+        val expired = gate.evaluateSchedule(pkg, 19_500L)
         assertTrue(expired is ScheduleDecision.Skip)
         assertEquals("splash_window_expired", (expired as ScheduleDecision.Skip).reason)
 
-        // Next interval exceeding 7000ms window is skipped rather than scheduling past cutoff
-        assertTrue(gate.markCaptureStarted(sid2, 16_200L))
+        // Next interval exceeding 9500ms window is skipped rather than scheduling past cutoff
+        assertTrue(gate.markCaptureStarted(sid2, 18_700L))
         gate.markCaptureFinished(sid2, succeededTap = false)
-        val wouldOverflow = gate.evaluateSchedule(pkg, 16_500L)
+        val wouldOverflow = gate.evaluateSchedule(pkg, 19_000L)
         assertTrue(wouldOverflow is ScheduleDecision.Skip)
         assertEquals("splash_window_expired", (wouldOverflow as ScheduleDecision.Skip).reason)
     }
@@ -1077,5 +1090,197 @@ class OcrFallbackEngineTest {
             )
         )
         assertTrue("Bottom-right blended plain skip must reject, got $wrongCorner", wrongCorner is OcrMatchDecision.NoAction)
+    }
+
+    @Test
+    fun yiyangxingTopCenterOutlinedSkipMatchesAndStillVetoesNormalNavAndBareDigits() {
+        // Real-world Yiyangxing (com.zhcx.realtimebus / StartUpPagerActivity) sample:
+        // top-center circular outlined "跳过", top-right "立即获取", bottom-left "广告",
+        // bottom-center "跳转详情页或第三方应用", center "向上滑一滑跳转"
+        val topCenterSkip = OcrTextBlock(id = 1, text = "跳过", bounds = OcrRect(512, 118, 598, 172))
+        val circleContainer = OcrRect(496, 98, 614, 214)
+        val topRightCta = OcrTextBlock(id = 2, text = "立即获取", bounds = OcrRect(800, 106, 1048, 186))
+        val adBadge = OcrTextBlock(id = 3, text = "广告", bounds = OcrRect(104, 2248, 165, 2285))
+        val jumpDest = OcrTextBlock(id = 4, text = "跳转详情页或第三方应用", bounds = OcrRect(320, 2330, 760, 2380))
+
+        // 1. Outlined circular button + explicit ad disclosure -> TapTarget at circle center
+        val withCircle = engine.evaluate(
+            context(
+                blocks = listOf(topCenterSkip, topRightCta, adBadge, jumpDest),
+                shapes = mapOf(1 to strongShape(ButtonShapeKind.CIRCLE, circleContainer)),
+                packageName = "com.zhcx.realtimebus",
+                activityName = "com.zhcx.realtimebus.StartUpPagerActivity"
+            )
+        )
+        assertTrue("Expected TapTarget for top-center circular 跳过, got $withCircle", withCircle is OcrMatchDecision.TapTarget)
+        val tap = withCircle as OcrMatchDecision.TapTarget
+        assertEquals(circleContainer.centerX, tap.tapX)
+        assertEquals(circleContainer.centerY, tap.tapY)
+        assertTrue(tap.evidenceTags.contains("top_center_splash_skip"))
+
+        // 2. Thin outline missed by shape analyzer -> dual badge ("广告") + jump dest ("跳转详情页或第三方应用") still matches
+        val blendedFallback = engine.evaluate(
+            context(
+                blocks = listOf(topCenterSkip, topRightCta, adBadge, jumpDest),
+                shapes = mapOf(1 to weakShape(ButtonShapeKind.NONE)),
+                packageName = "com.zhcx.realtimebus",
+                activityName = "com.zhcx.realtimebus.StartUpPagerActivity"
+            )
+        )
+        assertTrue("Expected TapTarget for top-center dual-disclosure fallback, got $blendedFallback", blendedFallback is OcrMatchDecision.TapTarget)
+        assertTrue((blendedFallback as OcrMatchDecision.TapTarget).evidenceTags.contains("blended_plain_skip"))
+
+        // 3. Normal app tab bar must veto top-center "跳过"
+        val withNormalTabs = engine.evaluate(
+            context(
+                blocks = listOf(
+                    topCenterSkip,
+                    adBadge,
+                    jumpDest,
+                    OcrTextBlock(id = 5, text = "首页", bounds = OcrRect(60, 2240, 180, 2320)),
+                    OcrTextBlock(id = 6, text = "我的", bounds = OcrRect(880, 2240, 1000, 2320))
+                ),
+                shapes = mapOf(1 to strongShape(ButtonShapeKind.CIRCLE, circleContainer))
+            )
+        )
+        assertTrue("Normal app nav must veto top-center skip, got $withNormalTabs", withNormalTabs is OcrMatchDecision.NoAction)
+
+        // 4. Bare countdown digit at top-center must remain rejected
+        val bareDigitCenter = OcrTextBlock(id = 7, text = "3s", bounds = OcrRect(520, 118, 590, 172))
+        val bareReject = engine.evaluate(
+            context(
+                blocks = listOf(bareDigitCenter, adBadge, jumpDest),
+                shapes = mapOf(7 to strongShape(ButtonShapeKind.CIRCLE, circleContainer))
+            )
+        )
+        assertTrue("Top-center bare countdown must stay rejected, got $bareReject", bareReject is OcrMatchDecision.NoAction)
+    }
+
+    @Test
+    fun vipshopDedicatedSplashActivityMatchesBrandCountdownAndPromoWhileOnboardingAndMainStaySafe() {
+        val skipCountdown = OcrTextBlock(id = 1, text = "跳过 3", bounds = OcrRect(860, 106, 1010, 158))
+        val container = OcrRect(835, 92, 1030, 172)
+
+        // 1. Dedicated splash/loading activity (Vipshop LodingActivity) + strong countdown skip pill -> TapTarget
+        val vipshopCountdown = engine.evaluate(
+            context(
+                blocks = listOf(skipCountdown, OcrTextBlock(id = 2, text = "唯品会", bounds = OcrRect(420, 2050, 660, 2120))),
+                shapes = mapOf(1 to strongShape(ButtonShapeKind.PILL, container)),
+                packageName = "com.achievo.vipshop",
+                activityName = "com.achievo.vipshop.activity.LodingActivity"
+            )
+        )
+        assertTrue("Expected TapTarget on LodingActivity countdown skip, got $vipshopCountdown", vipshopCountdown is OcrMatchDecision.TapTarget)
+        assertTrue((vipshopCountdown as OcrMatchDecision.TapTarget).evidenceTags.contains("dedicated_splash_countdown"))
+
+        // 2. Dedicated splash activity + plain "跳过" strong pill + bottom promo CTA ("立即逛逛") -> TapTarget
+        val plainSkip = OcrTextBlock(id = 3, text = "跳过", bounds = OcrRect(880, 106, 1005, 158))
+        val promoCta = OcrTextBlock(id = 4, text = "立即逛逛", bounds = OcrRect(360, 1860, 720, 1940))
+        val vipshopPlainPromo = engine.evaluate(
+            context(
+                blocks = listOf(plainSkip, promoCta),
+                shapes = mapOf(3 to strongShape(ButtonShapeKind.PILL, container)),
+                packageName = "com.achievo.vipshop",
+                activityName = "com.achievo.vipshop.activity.LodingActivity"
+            )
+        )
+        assertTrue("Expected TapTarget on LodingActivity plain skip with promo CTA, got $vipshopPlainPromo", vipshopPlainPromo is OcrMatchDecision.TapTarget)
+
+        // 3. Same countdown pill WITHOUT ad/CTA on MainActivity must still return missing_ad_evidence
+        val onMain = engine.evaluate(
+            context(
+                blocks = listOf(skipCountdown),
+                shapes = mapOf(1 to strongShape(ButtonShapeKind.PILL, container)),
+                activityName = "com.achievo.vipshop.activity.MainActivity"
+            )
+        )
+        assertTrue(onMain is OcrMatchDecision.NoAction)
+        assertEquals("missing_ad_evidence", (onMain as OcrMatchDecision.NoAction).reason)
+
+        // 4. Plain "跳过" WITHOUT promo CTA on WelcomeActivity / LodingActivity (onboarding) must still reject
+        val onboarding = engine.evaluate(
+            context(
+                blocks = listOf(plainSkip, OcrTextBlock(id = 5, text = "欢迎使用", bounds = OcrRect(360, 800, 720, 880))),
+                shapes = mapOf(3 to strongShape(ButtonShapeKind.PILL, container)),
+                activityName = "com.example.app.LodingActivity"
+            )
+        )
+        assertTrue("Plain skip without promo CTA or ad disclosure must reject, got $onboarding", onboarding is OcrMatchDecision.NoAction)
+
+        // 5. Normal app home screen with tabs and no skip candidate signals normal_app_ui_detected for early OCR stop
+        val normalHome = engine.evaluate(
+            context(
+                blocks = listOf(
+                    OcrTextBlock(id = 10, text = "首页", bounds = OcrRect(60, 2240, 180, 2320)),
+                    OcrTextBlock(id = 11, text = "通讯录", bounds = OcrRect(340, 2240, 480, 2320)),
+                    OcrTextBlock(id = 12, text = "发现", bounds = OcrRect(620, 2240, 740, 2320)),
+                    OcrTextBlock(id = 13, text = "我的", bounds = OcrRect(880, 2240, 1000, 2320))
+                ),
+                packageName = "com.tencent.mm",
+                activityName = "com.tencent.mm.ui.LauncherUI"
+            )
+        )
+        assertTrue(normalHome is OcrMatchDecision.NoAction)
+        assertEquals("normal_app_ui_detected", (normalHome as OcrMatchDecision.NoAction).reason)
+    }
+
+    @Test
+    fun circularOutlineArcPunctuationOnSkipWordIsHandledWithoutRelaxingBareDigitsOrExcludedPhrases() {
+        // Real ML Kit output on Yiyangxing red splash ad: thin circle outline parsed as "(跳过",
+        // tiny bottom-left "广告" missed, while "向上滑一滑," and "跳转详情页或第三方应用" are read.
+        val arcSkip = OcrTextBlock(id = 1, text = "(跳过", bounds = OcrRect(432, 117, 482, 140))
+        val swipeUp = OcrTextBlock(id = 2, text = "向上滑一滑,", bounds = OcrRect(417, 1171, 479, 1632))
+        val jumpDest = OcrTextBlock(id = 3, text = "跳转详情页或第三方应用", bounds = OcrRect(275, 1882, 621, 1920))
+        val weakShape = ButtonShapeEvidence(
+            shapeKind = ButtonShapeKind.NONE,
+            hasDistinctContainer = false,
+            contrastRatio = 1.39f,
+            interiorUniformity = 0.86f,
+            edgeContinuity = 0.50f,
+            hasProgressRing = false,
+            containerBounds = null
+        )
+
+        val matched = engine.evaluate(
+            OcrScreenContext(
+                packageName = "com.zhcx.realtimebus",
+                activityName = null,
+                screenWidth = 887,
+                screenHeight = 1920,
+                textBlocks = listOf(arcSkip, swipeUp, jumpDest),
+                shapeByBlockId = mapOf(1 to weakShape)
+            )
+        )
+        assertTrue("Expected TapTarget for '(跳过' with dual motion + jump disclosure, got $matched", matched is OcrMatchDecision.TapTarget)
+        val tap = matched as OcrMatchDecision.TapTarget
+        assertTrue(tap.evidenceTags.contains("top_center_splash_skip"))
+        assertTrue(tap.evidenceTags.contains("blended_plain_skip"))
+        assertEquals(457, tap.tapX)
+        assertEquals(128, tap.tapY)
+
+        // "(跳过引导)" must still be rejected by excluded phrases
+        val excludedArc = OcrTextBlock(id = 4, text = "(跳过引导)", bounds = OcrRect(420, 117, 560, 145))
+        val rejectedExcluded = engine.evaluate(
+            OcrScreenContext(
+                packageName = "com.zhcx.realtimebus",
+                activityName = null,
+                screenWidth = 887,
+                screenHeight = 1920,
+                textBlocks = listOf(excludedArc, swipeUp, jumpDest),
+                shapeByBlockId = mapOf(4 to strongShape(ButtonShapeKind.PILL, OcrRect(410, 108, 570, 154)))
+            )
+        )
+        assertTrue("'(跳过引导)' must stay rejected, got $rejectedExcluded", rejectedExcluded is OcrMatchDecision.NoAction)
+
+        // Parenthesized bare digit "(3)" must NEVER become a bare countdown candidate
+        val parenthesizedDigit = OcrTextBlock(id = 5, text = "(3)", bounds = OcrRect(890, 110, 960, 165))
+        val adBadge = OcrTextBlock(id = 6, text = "广告", bounds = OcrRect(48, 2240, 128, 2290))
+        val rejectedDigit = engine.evaluate(
+            context(
+                blocks = listOf(parenthesizedDigit, adBadge),
+                shapes = mapOf(5 to strongShape(ButtonShapeKind.CIRCLE, OcrRect(865, 85, 985, 205)))
+            )
+        )
+        assertTrue("Parenthesized '(3)' must stay rejected, got $rejectedDigit", rejectedDigit is OcrMatchDecision.NoAction)
     }
 }

@@ -99,7 +99,7 @@ class QingPingAccessibilityService : AccessibilityService() {
     private var ocrCoordinator: OcrFallbackCoordinator? = null
     private var serviceScope: CoroutineScope? = null
     private val cooldownTracker = CooldownTracker(defaultCooldownMs = 1_500L)
-    private val mistapJumpGuard = MisTapJumpGuard(pullbackCooldownMs = 5_000L, splashWindowMs = 7_000L)
+    private val mistapJumpGuard = MisTapJumpGuard(pullbackCooldownMs = 5_000L, splashWindowMs = 9_500L)
     private val warmResumeTracker = WarmResumeAndMiniProgramTracker()
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -261,8 +261,6 @@ class QingPingAccessibilityService : AccessibilityService() {
             return
         }
 
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) scopedWindowActivity = null
-
         val root = rootInActiveWindow
         if (root == null) {
             // 仅在窗口切换事件且无根窗口时做兜底处理，避免内容变化事件用后台包名干扰上下文
@@ -285,17 +283,23 @@ class QingPingAccessibilityService : AccessibilityService() {
             currentActivityName = null
             lastActivityPackage = activePkg
         }
-        if (eventPkg == activePkg && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            val clsName = event.className?.toString()
-            scopedWindowActivity = clsName?.takeIf { event.windowId == root.windowId &&
-                root.window?.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-            scopedWindowId = root.windowId
-            if (!clsName.isNullOrBlank() &&
-                !clsName.contains("Toast", ignoreCase = true) &&
-                !clsName.contains("Dialog", ignoreCase = true) &&
-                !clsName.startsWith("android.widget.")
-            ) {
-                currentActivityName = clsName
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (eventPkg == activePkg) {
+                val clsName = event.className?.toString()
+                scopedWindowActivity = clsName?.takeIf {
+                    event.windowId == root.windowId &&
+                        windowType == AccessibilityWindowInfo.TYPE_APPLICATION
+                }
+                scopedWindowId = root.windowId
+                if (!clsName.isNullOrBlank() &&
+                    !clsName.contains("Toast", ignoreCase = true) &&
+                    !clsName.contains("Dialog", ignoreCase = true) &&
+                    !clsName.startsWith("android.widget.")
+                ) {
+                    currentActivityName = clsName
+                }
+            } else if (event.windowId == root.windowId) {
+                scopedWindowActivity = null
             }
         }
 

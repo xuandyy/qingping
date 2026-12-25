@@ -177,9 +177,9 @@ class OcrSamplingGate(
     }
 
     companion object {
-        const val DEFAULT_SPLASH_WINDOW_MS = 7_000L
+        const val DEFAULT_SPLASH_WINDOW_MS = 9_500L
         const val DEFAULT_INITIAL_SETTLE_DELAY_MS = 350L
         const val DEFAULT_MIN_CAPTURE_INTERVAL_MS = 1_150L
-        const val DEFAULT_MAX_ATTEMPTS_PER_WINDOW = 3
+        const val DEFAULT_MAX_ATTEMPTS_PER_WINDOW = 5
     }
 }

@@ -57,6 +57,7 @@ class ScopedRuleTest {
 
     @Test fun scopedMatchingNeverWidensTarget() {
         assertTrue(decision())
+        assertTrue(decision(listOf(target.copy(text = " 跳过 3 "), badge)))
         assertFalse(decision(owner = "other.reader"))
         assertFalse(decision(scope = null))
         assertFalse(decision(actual = "$pkg.HomeActivity"))

@@ -464,6 +464,11 @@ class OcrFallbackCoordinator(
                                 decision.reason == "protected_accessibility_node"
                             ) {
                                 onLayer1SafetyVeto()
+                            } else if (decision.reason == "normal_app_ui_detected" &&
+                                !request.isAdActivity &&
+                                !OcrSkipDecisionEngine.isDedicatedSplashActivity(request.activityName)
+                            ) {
+                                samplingGate.markCaptureFinished(sessionId, succeededTap = true)
                             } else {
                                 samplingGate.markCaptureFinished(sessionId, succeededTap = false)
                                 shouldScheduleNext = true

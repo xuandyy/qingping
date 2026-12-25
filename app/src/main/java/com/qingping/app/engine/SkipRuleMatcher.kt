@@ -78,7 +78,7 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
                 n.bounds.top >= inferredHeight * 0.45f &&
                 n.candidateLabels.any { raw ->
                     val compact = raw.replace(WHITESPACE_REGEX, "")
-                    !isAntiAdLabel(compact) && compact.contains("向上滑动")
+                    !isAntiAdLabel(compact) && (compact.contains("向上滑动") || compact.contains("向上滑一滑"))
                 }
         }
         val hasDirectSplashDestination = visibleLabels.any { label ->
@@ -220,7 +220,7 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
                     n.className == "android.widget.TextView" && n.childCount == 0 &&
                     isReasonableButtonBounds(n.bounds, screenWidth, screenHeight) &&
                     n.candidateLabels.none { isExcludedPhrase(it) } &&
-                    n.text?.let { it.length <= 14 && it.contains("跳过") && countdownSkipRegex.matches(it) } == true
+                    n.text?.trim()?.let { it.length <= 14 && it.contains("跳过") && countdownSkipRegex.matches(it) } == true
             }
             if (candidates.size == 1) {
                 val n = candidates.single()
@@ -760,6 +760,7 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
             "扭一扭",
             "摇动手机",
             "晃动手机",
+            "向上滑一滑",
             "点击了解更多",
             "点击跳转至详情",
             "跳转详情页",
@@ -777,7 +778,13 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
             "立即体验",
             "点击试用",
             "立即领取",
-            "向上滑动"
+            "立即逛逛",
+            "去逛逛",
+            "去看看",
+            "点击查看",
+            "立即前往",
+            "向上滑动",
+            "向上滑一滑"
         )
 
         private val NORMAL_APP_TAB_LABELS = setOf(

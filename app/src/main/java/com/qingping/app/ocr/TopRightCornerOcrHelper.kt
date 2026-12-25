@@ -20,7 +20,7 @@ import kotlinx.coroutines.isActive
  */
 object TopRightCornerOcrHelper {
 
-    private const val CORNER_LEFT_RATIO = 0.56f
+    private const val CORNER_LEFT_RATIO = 0.38f
     private const val CORNER_TOP_RATIO = 0.02f
     private const val CORNER_BOTTOM_RATIO = 0.20f
     private const val MIN_CROP_DIM = 16
