@@ -830,7 +830,7 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
         }
     }
 
-    private fun hasNormalAppNavigationUi(
+    internal fun hasNormalAppNavigationUi(
         nodes: List<UiNodeSnapshot>,
         screenWidth: Int,
         screenHeight: Int

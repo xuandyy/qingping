@@ -30,6 +30,8 @@ class OcrSamplingGate(
     var inFlight: Boolean = false
         private set
 
+    private var paused = false
+
     var vetoedForSession: Boolean = false
         private set
 
@@ -47,6 +49,7 @@ class OcrSamplingGate(
         attemptsInWindow = 0
         lastCaptureStartedAtMs = 0L
         inFlight = false
+        paused = false
         vetoedForSession = false
         completedForSession = false
         lastInvalidationReason = null
@@ -61,6 +64,7 @@ class OcrSamplingGate(
         attemptsInWindow = 0
         lastCaptureStartedAtMs = 0L
         inFlight = false
+        paused = false
         vetoedForSession = false
         completedForSession = false
         lastInvalidationReason = reason
@@ -80,6 +84,27 @@ class OcrSamplingGate(
         sessionId += 1L
     }
 
+    // Retire in-flight results without opening a new time window or refilling attempts.
+    @Synchronized
+    fun pauseForRecheck(pkg: String, now: Long): Long? {
+        if (!isSessionStillValid(sessionId, pkg, now)) return null
+        paused = true
+        inFlight = false
+        return ++sessionId
+    }
+
+    @Synchronized
+    fun needsRecheck(id: Long, pkg: String, now: Long): Boolean =
+        paused && sessionId == id && activePackage == pkg && !completedForSession && !vetoedForSession &&
+            now - windowStartedAtMs in 0L until splashWindowMs
+
+    @Synchronized
+    fun resumeAfterSafeScan(pkg: String, now: Long): Boolean {
+        if (!needsRecheck(sessionId, pkg, now)) return false
+        paused = false
+        return true
+    }
+
     @Synchronized
     fun evaluateSchedule(packageName: String, elapsedNow: Long): ScheduleDecision {
         val currentPkg = activePackage
@@ -92,6 +117,7 @@ class OcrSamplingGate(
         if (vetoedForSession) {
             return ScheduleDecision.Skip("session_vetoed")
         }
+        if (paused) return ScheduleDecision.Skip("awaiting_safe_scan")
         if (inFlight) {
             return ScheduleDecision.Skip("capture_in_flight")
         }
@@ -140,7 +166,7 @@ class OcrSamplingGate(
     fun markCaptureStarted(sessionId: Long, elapsedNow: Long): Boolean {
         if (sessionId != this.sessionId) return false
         if (activePackage == null) return false
-        if (completedForSession || vetoedForSession || inFlight) return false
+        if (paused || completedForSession || vetoedForSession || inFlight) return false
         if (attemptsInWindow >= maxAttemptsPerWindow) return false
 
         val elapsedInWindow = elapsedNow - windowStartedAtMs
@@ -170,7 +196,7 @@ class OcrSamplingGate(
         if (sessionId != this.sessionId) return false
         val pkg = activePackage ?: return false
         if (currentPackage == null || currentPackage != pkg) return false
-        if (completedForSession || vetoedForSession) return false
+        if (paused || completedForSession || vetoedForSession) return false
 
         val elapsedInWindow = elapsedNow - windowStartedAtMs
         return elapsedInWindow in 0L until splashWindowMs

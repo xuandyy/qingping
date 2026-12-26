@@ -32,12 +32,14 @@ import com.qingping.app.engine.PostActionObservation
 import com.qingping.app.engine.PullbackDecision
 import com.qingping.app.engine.SessionTrigger
 import com.qingping.app.engine.SkipRuleMatcher
+import com.qingping.app.engine.SnapshotResult
 import com.qingping.app.engine.UiRect
 import com.qingping.app.engine.VerificationResult
 import com.qingping.app.engine.WarmResumeAndMiniProgramTracker
 import com.qingping.app.engine.executeClick
 import com.qingping.app.engine.ocr.OcrMatchDecision
 import com.qingping.app.model.AppConfig
+import com.qingping.app.model.BlockAttempt
 import com.qingping.app.model.BlockType
 import com.qingping.app.model.RuleSource
 import com.qingping.app.model.VerificationOutcome
@@ -109,6 +111,7 @@ class QingPingAccessibilityService : AccessibilityService() {
 
     private val verificationActionCounter = AtomicLong(0L)
     private val verificationLock = Any()
+    private var lastFailedClick: PendingActionSnapshot? = null
     private var pendingVerification: PendingActionSnapshot? = null
     private var pendingVerifyRunnable: Runnable? = null
     private var pendingOcrSessionId: Long? = null
@@ -264,6 +267,7 @@ class QingPingAccessibilityService : AccessibilityService() {
             scopedWindowActivity = null
             mistapJumpGuard.onSystemUiInterrupt()
             warmResumeTracker.onSystemUiInterrupt(elapsedNow)
+            cancelPendingVerification(true, "system_ui")
             ocrCoordinator?.onSessionInvalidated("system_ui")
             return
         }
@@ -314,6 +318,7 @@ class QingPingAccessibilityService : AccessibilityService() {
         val previousPkg = lastTrackedPackage
         val packageChanged = activePkg != previousPkg
         if (packageChanged) {
+            lastFailedClick = null
             mainHandler.removeCallbacks(trailingScanRunnable)
             previousPkg?.let { noEffectEscalationTracker.clearPackage(it) }
             noEffectEscalationTracker.clearPackage(activePkg)
@@ -324,20 +329,27 @@ class QingPingAccessibilityService : AccessibilityService() {
             // Opening and returning from a system picker is one user action, not two ad launches.
             mistapJumpGuard.onSystemUiInterrupt()
             warmResumeTracker.onSystemPickerObserved(elapsedNow)
+            cancelPendingVerification(true, "system_ui")
             ocrCoordinator?.onSessionInvalidated("system_ui")
             recycleSingleLegacyNode(root)
             return
         }
 
-        // Early settlement for pending splash skip verification (external landing -> SUSPECTED_MISCLICK,
-        // same-package activity transition -> CONFIRMED_SKIPPED).
-        maybeEarlySettleVerification(
-            activePkg = activePkg,
-            observedActivity = currentActivityName,
-            observedWindowId = root.windowId,
-            isWindowStateChanged = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
-            safeBridgePackages = repo.ruleConfig.defaultSafeBridgePackages
-        )
+        if (packageChanged) {
+            val action = synchronized(verificationLock) { pendingVerification }
+            if (action != null && activePkg != action.sourcePackage) {
+                val result = ActionOutcomeVerifier.evaluateSwitch(
+                    action, activePkg, elapsedNow,
+                    directWindowChange = eventPkg == activePkg && event.windowId == root.windowId &&
+                        windowType == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                        event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+                        !isTransientSystemPackageForVerification(activePkg),
+                    launcherPackages = launcherPackages,
+                    safeBridgePackages = repo.ruleConfig.defaultSafeBridgePackages
+                )
+                settlePendingVerification(action.actionId, result, currentActivityName)
+            }
+        }
 
         // 误触跳转保护检测（单调时钟）
         val pullback = mistapJumpGuard.onForegroundPackageChanged(
@@ -453,8 +465,9 @@ class QingPingAccessibilityService : AccessibilityService() {
             ocrCoordinator?.onDisabled()
         }
         val root = rootInActiveWindow ?: return
-        val activePkg = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: expectedPkg
-        if (activePkg != expectedPkg || isSystemSelection(activePkg) || shouldSkipScanningPackage(activePkg, config.whitelistPackages)) {
+        val activePkg = root.packageName?.toString()
+        if (root.window?.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
+            activePkg != expectedPkg || isSystemSelection(activePkg) || shouldSkipScanningPackage(activePkg, config.whitelistPackages)) {
             recycleSingleLegacyNode(root)
             return
         }
@@ -500,7 +513,7 @@ class QingPingAccessibilityService : AccessibilityService() {
         val snapshotResult = AccessibilityNodeMapper.capture(root)
         try {
             if (ImageViewerContextDetector.isImageViewerContext(pkg, currentActivityName, snapshotResult.nodes)) {
-                ocrCoordinator?.onLayer1SafetyVeto()
+                ocrCoordinator?.onLayer1SafetyVeto("image_viewer")
                 return
             }
             val (screenW, screenH) = getRealScreenSize()
@@ -528,18 +541,13 @@ class QingPingAccessibilityService : AccessibilityService() {
             )
 
             fun maybeFallbackToOcr() {
-                val hasProtectedAccessibilityNode = snapshotResult.hasPasswordOrEditable ||
-                    activeMatcher.hasProtectedAccessibilitySignal(snapshotResult.nodes)
                 val ocrWindowAllowed = if (isMiniProgram) {
                     config.miniProgramOcrEnabled && withinMiniProgram
                 } else {
                     withinSplash || withinWarmResume
                 }
-                if (hasProtectedAccessibilityNode ||
-                    activeMatcher.isSplashTemplateSafetyVetoed(pkg, snapshotResult.nodes, screenW, screenH)
-                ) {
-                    ocrCoordinator?.onLayer1SafetyVeto()
-                } else if (isOcrFallbackActive(config) &&
+                if (blocksOcr(pkg, snapshotResult, activeMatcher, screenW, screenH)) return
+                if (isOcrFallbackActive(config) &&
                     AccessibilityScreenCapture.isDeviceSupported() &&
                     isScreenshotCapable &&
                     ocrWindowAllowed &&
@@ -555,6 +563,7 @@ class QingPingAccessibilityService : AccessibilityService() {
                             activeMatcher.hasStandaloneSplashEvidence(snapshotResult.nodes),
                         isAdActivity = isAdAct,
                         hasProtectedAccessibilityNode = false,
+                        completeTree = snapshotResult.isComplete,
                         screenWidth = screenW,
                         screenHeight = screenH,
                         onScreenshotCapableChanged = { capable -> isScreenshotCapable = capable },
@@ -567,7 +576,8 @@ class QingPingAccessibilityService : AccessibilityService() {
                 }
             }
 
-            if (decision == MatchDecision.None) {
+            val isDialogCancel = decision is MatchDecision.ClickNode && decision.blockType == BlockType.DIALOG_CANCEL
+            if (decision == MatchDecision.None || (snapshotResult.hasPasswordOrEditable && !isDialogCancel)) {
                 maybeFallbackToOcr()
                 return
             }
@@ -577,7 +587,7 @@ class QingPingAccessibilityService : AccessibilityService() {
             val actedBounds: UiRect?
             val perform: ((() -> Unit)) -> Boolean
             var usedA11yClick = false
-            var escalatedToGesture = false
+            var retryAttempt: BlockAttempt? = null
             when (decision) {
                 is MatchDecision.ClickNode -> {
                     type = decision.blockType
@@ -610,23 +620,15 @@ class QingPingAccessibilityService : AccessibilityService() {
                         clickBounds.centerX in 1 until screenW &&
                         clickBounds.centerY in 1 until screenH
 
-                    if (canEscalateToGesture) {
-                        escalatedToGesture = true
-                        usedA11yClick = false
+                    if (escalationDirective == NoEffectEscalationDirective.ESCALATE_TO_GESTURE) {
+                        val original = lastFailedClick ?: return
+                        if (!canEscalateToGesture || original.sourcePackage != pkg ||
+                            original.sourceActivity != currentActivityName ||
+                            !ActionOutcomeVerifier.sameTarget(original, rootWindowId, clickBounds, label)
+                        ) return
+                        retryAttempt = original.attempt
                         perform = { done ->
-                            if (decision.semanticOnly) {
-                                tapVerifiedSemanticNodeIfStillSafe(
-                                    pkg = pkg,
-                                    original = node,
-                                    matcher = activeMatcher,
-                                    decision = decision,
-                                    screenW = screenW,
-                                    screenH = screenH,
-                                    done = done
-                                )
-                            } else {
-                                dispatchTapGesture(clickBounds.centerX, clickBounds.centerY, done)
-                            }
+                            tapVerifiedNodeIfStillSafe(pkg, node, activeMatcher, decision, screenW, screenH, done)
                         }
                     } else {
                         perform = { done ->
@@ -667,7 +669,7 @@ class QingPingAccessibilityService : AccessibilityService() {
             }
             val key = "$pkg:${type.dbValue}"
             val cooldown = when {
-                escalatedToGesture -> 450L
+                retryAttempt != null -> 450L
                 decision is MatchDecision.TapNormalized -> 2_000L
                 else -> 1_500L
             }
@@ -720,13 +722,14 @@ class QingPingAccessibilityService : AccessibilityService() {
                             actedBounds = actedBounds,
                             wasOcr = false,
                             actionElapsedMs = SystemClock.elapsedRealtime(),
-                            usedAccessibilityClick = usedA11yClick
+                            usedAccessibilityClick = usedA11yClick,
+                            attempt = retryAttempt ?: BlockAttempt()
                         )
                         schedulePostActionVerification(snapshot, ocrSessionId = null)
                     }
                 ) {
                     cooldownTracker.record(key, elapsedNow)
-                    if (escalatedToGesture) {
+                    if (retryAttempt != null) {
                         noEffectEscalationTracker.markGestureAttempted(
                             packageName = pkg,
                             windowId = rootWindowId,
@@ -830,17 +833,24 @@ class QingPingAccessibilityService : AccessibilityService() {
         // Settle any previous dangling verification before tracking a new one.
         cancelPendingVerification(settleAsUnverified = true, reasonCode = "superseded")
 
-        val runnable = Runnable {
-            val current = synchronized(verificationLock) {
-                pendingVerification?.takeIf { it.actionId == snapshot.actionId }
-            } ?: return@Runnable
-            val observation = buildPostActionObservation(current)
-            val result = ActionOutcomeVerifier.evaluate(current, observation)
-            settlePendingVerification(
-                expectedActionId = current.actionId,
-                result = result,
-                observedActivity = observation.observedActivity
-            )
+        val runnable = object : Runnable {
+            private var first: PostActionObservation? = null
+
+            override fun run() {
+                val current = synchronized(verificationLock) {
+                    pendingVerification?.takeIf { it.actionId == snapshot.actionId }
+                } ?: return
+                val observation = buildPostActionObservation(current)
+                val result = ActionOutcomeVerifier.evaluate(current, observation, first)
+                val remaining = ActionOutcomeVerifier.MAX_VERIFY_WINDOW_MS -
+                    (SystemClock.elapsedRealtime() - current.actionElapsedMs)
+                if (result.recheck && remaining > 0) {
+                    first = observation
+                    mainHandler.postDelayed(this, remaining)
+                    return
+                }
+                settlePendingVerification(current.actionId, result, observation.observedActivity)
+            }
         }
 
         synchronized(verificationLock) {
@@ -851,237 +861,64 @@ class QingPingAccessibilityService : AccessibilityService() {
         mainHandler.postDelayed(runnable, ActionOutcomeVerifier.DEFAULT_VERIFY_DELAY_MS)
     }
 
-    private fun maybeEarlySettleVerification(
-        activePkg: String,
-        observedActivity: String?,
-        observedWindowId: Int?,
-        isWindowStateChanged: Boolean,
-        safeBridgePackages: Set<String>
-    ) {
-        val snapshot = synchronized(verificationLock) { pendingVerification } ?: return
-
-        if (activePkg != snapshot.sourcePackage) {
-            if (isTransientSystemPackageForVerification(activePkg)) return
-            val isExternal = ActionOutcomeVerifier.isExternalLandingPackage(
-                pkg = activePkg,
-                sourcePkg = snapshot.sourcePackage,
-                launcherPackages = launcherPackages,
-                safeBridgePackages = safeBridgePackages
-            )
-            if (!isExternal) return
-            val obs = PostActionObservation(
-                observedPackage = activePkg,
-                observedActivity = observedActivity,
-                observedWindowId = observedWindowId,
-                isScreenInteractive = isScreenInteractive(),
-                isExternalLandingPackage = true,
-                isTransientSystemPackage = false,
-                sameAdCandidateStillPresent = false,
-                adEvidenceNearActedBounds = false,
-                rootAvailable = true
-            )
-            val result = ActionOutcomeVerifier.evaluate(snapshot, obs)
-            settlePendingVerification(snapshot.actionId, result, observedActivity)
-            return
-        }
-
-        if (isWindowStateChanged &&
-            snapshot.sourceActivity != null &&
-            !observedActivity.isNullOrBlank() &&
-            observedActivity != snapshot.sourceActivity
-        ) {
-            val obs = PostActionObservation(
-                observedPackage = activePkg,
-                observedActivity = observedActivity,
-                observedWindowId = observedWindowId,
-                isScreenInteractive = isScreenInteractive(),
-                isExternalLandingPackage = false,
-                isTransientSystemPackage = false,
-                sameAdCandidateStillPresent = false,
-                adEvidenceNearActedBounds = false,
-                rootAvailable = true
-            )
-            val result = ActionOutcomeVerifier.evaluate(snapshot, obs)
-            settlePendingVerification(snapshot.actionId, result, observedActivity)
-        }
-    }
-
     private fun buildPostActionObservation(snapshot: PendingActionSnapshot): PostActionObservation {
-        if (!isScreenInteractive()) {
-            return PostActionObservation(
-                observedPackage = lastTrackedPackage,
+        val interactive = isScreenInteractive()
+        val root = if (interactive) rootInActiveWindow else null
+        val pkg = root?.packageName?.toString()?.takeIf { it.isNotBlank() }
+        val windowId = root?.windowId
+        val transient = root != null && (root.window?.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
+            (pkg != null && isTransientSystemPackageForVerification(pkg)))
+
+        fun observation(available: Boolean, same: Boolean = false, unresolved: Boolean = false) =
+            PostActionObservation(
+                observedPackage = pkg ?: lastTrackedPackage,
                 observedActivity = currentActivityName,
-                observedWindowId = null,
-                isScreenInteractive = false,
-                isExternalLandingPackage = false,
-                isTransientSystemPackage = false,
-                sameAdCandidateStillPresent = false,
-                adEvidenceNearActedBounds = false,
-                rootAvailable = false
+                observedWindowId = windowId,
+                isScreenInteractive = interactive,
+                isTransientSystemPackage = transient,
+                sameAdCandidateStillPresent = same,
+                unresolvedAdEvidence = unresolved,
+                rootAvailable = available
             )
-        }
 
-        val repo = QingPingApp.from(this).repository
-        val root = rootInActiveWindow
-        if (root == null) {
-            val obsPkg = lastTrackedPackage
-            val isTransient = obsPkg != null && isTransientSystemPackageForVerification(obsPkg)
-            val isExternal = ActionOutcomeVerifier.isExternalLandingPackage(
-                pkg = obsPkg,
-                sourcePkg = snapshot.sourcePackage,
-                launcherPackages = launcherPackages,
-                safeBridgePackages = repo.ruleConfig.defaultSafeBridgePackages
-            )
-            return PostActionObservation(
-                observedPackage = obsPkg,
-                observedActivity = currentActivityName,
-                observedWindowId = null,
-                isScreenInteractive = true,
-                isExternalLandingPackage = isExternal,
-                isTransientSystemPackage = isTransient,
-                sameAdCandidateStillPresent = false,
-                adEvidenceNearActedBounds = false,
-                rootAvailable = false
-            )
-        }
-
-        val windowType = root.window?.type
-        val observedWindowId = root.windowId
-        val observedPkg = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: lastTrackedPackage
-
-        if (windowType != null && windowType != AccessibilityWindowInfo.TYPE_APPLICATION) {
+        val activeMatcher = matcher
+        if (root == null) return observation(false)
+        if (transient || pkg != snapshot.sourcePackage || windowId == null || activeMatcher == null) {
             recycleSingleLegacyNode(root)
-            return PostActionObservation(
-                observedPackage = observedPkg,
-                observedActivity = currentActivityName,
-                observedWindowId = observedWindowId,
-                isScreenInteractive = true,
-                isExternalLandingPackage = false,
-                isTransientSystemPackage = true,
-                sameAdCandidateStillPresent = false,
-                adEvidenceNearActedBounds = false,
-                rootAvailable = false
-            )
-        }
-
-        if (observedPkg != null && isTransientSystemPackageForVerification(observedPkg)) {
-            recycleSingleLegacyNode(root)
-            return PostActionObservation(
-                observedPackage = observedPkg,
-                observedActivity = currentActivityName,
-                observedWindowId = observedWindowId,
-                isScreenInteractive = true,
-                isExternalLandingPackage = false,
-                isTransientSystemPackage = true,
-                sameAdCandidateStillPresent = false,
-                adEvidenceNearActedBounds = false,
-                rootAvailable = true
-            )
-        }
-
-        if (observedPkg != snapshot.sourcePackage) {
-            recycleSingleLegacyNode(root)
-            val isExternal = ActionOutcomeVerifier.isExternalLandingPackage(
-                pkg = observedPkg,
-                sourcePkg = snapshot.sourcePackage,
-                launcherPackages = launcherPackages,
-                safeBridgePackages = repo.ruleConfig.defaultSafeBridgePackages
-            )
-            return PostActionObservation(
-                observedPackage = observedPkg,
-                observedActivity = currentActivityName,
-                observedWindowId = observedWindowId,
-                isScreenInteractive = true,
-                isExternalLandingPackage = isExternal,
-                isTransientSystemPackage = false,
-                sameAdCandidateStillPresent = false,
-                adEvidenceNearActedBounds = false,
-                rootAvailable = true
-            )
+            return observation(pkg != null)
         }
 
         val fresh = AccessibilityNodeMapper.capture(root)
-        return try {
-            val activeMatcher = matcher
-            val (screenW, screenH) = getRealScreenSize()
-            val obsActivity = currentActivityName
-            var sameCandidate = false
-            var adEvidenceNearBounds = false
+        try {
+            val (w, h) = getRealScreenSize()
+            if (!fresh.isComplete || fresh.nodes.isEmpty() || fresh.hasPasswordOrFocusedInput ||
+                activeMatcher.hasProtectedAccessibilitySignal(fresh.nodes) ||
+                ImageViewerContextDetector.isImageViewerContext(pkg, currentActivityName, fresh.nodes)
+            ) return observation(false)
 
-            if (activeMatcher != null) {
-                val rematch = activeMatcher.findMatch(
-                    packageName = snapshot.sourcePackage,
-                    activityName = obsActivity,
-                    nodes = fresh.nodes,
-                    screenWidth = screenW,
-                    screenHeight = screenH,
-                    splashSkipEnabled = true,
-                    mistapGuardEnabled = false,
-                    withinSplashWindow = true,
-                    withinMistapDialogWindow = false,
-                    scopedLaunchActivity = scopedWindowActivity.takeIf {
-                        observedWindowId == scopedWindowId && !fresh.hasPasswordOrEditable && fresh.isComplete
-                    },
-                    scopedAppVersion = scopedVersion(snapshot.sourcePackage, activeMatcher)
-                )
-                when (rematch) {
-                    is MatchDecision.ClickNode -> {
-                        sameCandidate = snapshot.actedBounds == null ||
-                            ActionOutcomeVerifier.isNearBounds(
-                                snapshot.actedBounds,
-                                rematch.bounds,
-                                screenW,
-                                screenH
-                            ) ||
-                            rematch.ruleLabel == snapshot.ruleLabel
-                    }
-
-                    is MatchDecision.TapNormalized -> {
-                        val rx = (rematch.xRatio * screenW).toInt()
-                        val ry = (rematch.yRatio * screenH).toInt()
-                        val rematchRect = makeTapBounds(rx, ry, screenW, screenH)
-                        sameCandidate = snapshot.actedBounds == null ||
-                            ActionOutcomeVerifier.isNearBounds(
-                                snapshot.actedBounds,
-                                rematchRect,
-                                screenW,
-                                screenH
-                            )
-                    }
-
-                    MatchDecision.None -> {
-                        sameCandidate = false
-                    }
-                }
-
-                if (!sameCandidate && snapshot.actedBounds != null && activeMatcher.hasLaunchAdEvidence(fresh.nodes)) {
-                    adEvidenceNearBounds = fresh.nodes.any { node ->
-                        node.isVisibleToUser &&
-                            node.bounds.isNonEmpty &&
-                            node.candidateLabels.isNotEmpty() &&
-                            node.bounds.width <= screenW * 0.6f &&
-                            node.bounds.height <= screenH * 0.25f &&
-                            ActionOutcomeVerifier.isNearBounds(
-                                snapshot.actedBounds,
-                                node.bounds,
-                                screenW,
-                                screenH
-                            )
-                    }
-                }
-            }
-
-            PostActionObservation(
-                observedPackage = observedPkg,
-                observedActivity = obsActivity,
-                observedWindowId = observedWindowId,
-                isScreenInteractive = true,
-                isExternalLandingPackage = false,
-                isTransientSystemPackage = false,
-                sameAdCandidateStillPresent = sameCandidate,
-                adEvidenceNearActedBounds = adEvidenceNearBounds,
-                rootAvailable = true
+            val rematch = activeMatcher.findMatch(
+                packageName = pkg, activityName = currentActivityName, nodes = fresh.nodes,
+                screenWidth = w, screenHeight = h, splashSkipEnabled = true, mistapGuardEnabled = false,
+                withinSplashWindow = true, withinMistapDialogWindow = false,
+                scopedLaunchActivity = scopedWindowActivity.takeIf {
+                    windowId == scopedWindowId && !fresh.hasPasswordOrEditable
+                },
+                scopedAppVersion = scopedVersion(pkg, activeMatcher)
             )
+            val same = when (rematch) {
+                is MatchDecision.ClickNode -> ActionOutcomeVerifier.sameTarget(
+                    snapshot, windowId, rematch.bounds, rematch.ruleLabel
+                )
+                is MatchDecision.TapNormalized -> ActionOutcomeVerifier.sameTarget(
+                    snapshot, windowId,
+                    makeTapBounds((rematch.xRatio * w).toInt(), (rematch.yRatio * h).toInt(), w, h),
+                    rematch.ruleLabel
+                )
+                MatchDecision.None -> false
+            }
+            val unresolved = rematch != MatchDecision.None ||
+                (activeMatcher.hasLaunchAdEvidence(fresh.nodes) && !activeMatcher.hasNormalAppNavigationUi(fresh.nodes, w, h))
+            return observation(true, same && !fresh.hasPasswordOrEditable, unresolved)
         } finally {
             fresh.recycleLegacyNodes()
         }
@@ -1139,6 +976,7 @@ class QingPingAccessibilityService : AccessibilityService() {
                         actedBounds = snapshot.actedBounds,
                         nowMs = SystemClock.elapsedRealtime()
                     )
+                    if (firstNoEffect) lastFailedClick = snapshot
                     if (firstNoEffect && snapshot.sourcePackage == lastTrackedPackage && isScreenInteractive()) {
                         mainHandler.removeCallbacks(trailingScanRunnable)
                         mainHandler.postDelayed(trailingScanRunnable, 120L)
@@ -1164,6 +1002,7 @@ class QingPingAccessibilityService : AccessibilityService() {
             ruleLabel = snapshot.ruleLabel,
             timestampMs = System.currentTimeMillis(),
             verificationOutcome = result.outcome,
+            attempt = snapshot.attempt,
             ruleSource = snapshot.ruleSource
         ) {
             GuardianForegroundService.sync(this, allowStartNew = false)
@@ -1206,6 +1045,7 @@ class QingPingAccessibilityService : AccessibilityService() {
                 ruleLabel = snapshot.ruleLabel,
                 timestampMs = System.currentTimeMillis(),
                 verificationOutcome = VerificationOutcome.UNVERIFIED,
+                attempt = snapshot.attempt,
                 ruleSource = snapshot.ruleSource
             )
             repo.recordDiagnosticAsync(
@@ -1325,7 +1165,7 @@ class QingPingAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun tapVerifiedSemanticNodeIfStillSafe(
+    private fun tapVerifiedNodeIfStillSafe(
         pkg: String,
         original: AccessibilityNodeInfo?,
         matcher: SkipRuleMatcher,
@@ -1347,7 +1187,8 @@ class QingPingAccessibilityService : AccessibilityService() {
         }
         val fresh = AccessibilityNodeMapper.capture(root)
         try {
-            if (fresh.hasPasswordOrEditable ||
+            if (!fresh.isComplete || fresh.hasPasswordOrEditable ||
+                ImageViewerContextDetector.isImageViewerContext(pkg, currentActivityName, fresh.nodes) ||
                 matcher.hasProtectedAccessibilitySignal(fresh.nodes) ||
                 matcher.isSplashTemplateSafetyVetoed(pkg, fresh.nodes, screenW, screenH)
             ) {
@@ -1368,7 +1209,7 @@ class QingPingAccessibilityService : AccessibilityService() {
                 },
                 scopedAppVersion = scopedVersion(pkg, matcher)
             ) as? MatchDecision.ClickNode ?: return false
-            if (!verified.semanticOnly ||
+            if (verified.semanticOnly != decision.semanticOnly ||
                 !verified.allowGestureEscalationOnNoEffect ||
                 verified.ruleLabel != decision.ruleLabel ||
                 verified.scopedRule != decision.scopedRule
@@ -1417,6 +1258,27 @@ class QingPingAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun pauseOcr(pkg: String, reason: String) {
+        ocrCoordinator?.pauseForRecheck(pkg, currentActivityName, reason) {
+            scanActiveWindow(pkg, SystemClock.elapsedRealtime())
+        }
+    }
+
+    private fun blocksOcr(pkg: String, tree: SnapshotResult, matcher: SkipRuleMatcher, w: Int, h: Int): Boolean {
+        val veto = when {
+            tree.hasPasswordOrFocusedInput -> "sensitive_input"
+            matcher.hasProtectedAccessibilitySignal(tree.nodes) -> "protected_node"
+            matcher.isSplashTemplateSafetyVetoed(pkg, tree.nodes, w, h) -> "unsafe_template"
+            tree.hasPasswordOrEditable -> {
+                pauseOcr(pkg, "editable_present")
+                return true
+            }
+            else -> return false
+        }
+        ocrCoordinator?.onLayer1SafetyVeto(veto)
+        return true
+    }
+
     private fun handleOcrTapDecision(
         sessionId: Long,
         targetPackage: String,
@@ -1456,46 +1318,41 @@ class QingPingAccessibilityService : AccessibilityService() {
         // 4. Re-inspect fresh active window to guard against race with permission/payment/login dialogs
         val root = rootInActiveWindow
         if (root == null) {
-            coordinator.markTapResult(sessionId, false)
+            pauseOcr(targetPackage, "tap_missing_root")
             return
         }
-        if (root.window?.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
-            root.packageName?.toString() != targetPackage
-        ) {
+        if (root.packageName?.toString() != targetPackage) {
             recycleSingleLegacyNode(root)
-            coordinator.markTapResult(sessionId, false)
+            coordinator.onSessionInvalidated("tap_package_changed")
             return
         }
-        if (root.isPassword || root.isEditable) {
+        if (root.window?.type != AccessibilityWindowInfo.TYPE_APPLICATION) {
             recycleSingleLegacyNode(root)
-            coordinator.onLayer1SafetyVeto()
+            pauseOcr(targetPackage, "tap_window_unavailable")
             return
         }
 
         val rootWindowId = root.windowId
         val (screenW, screenH) = getRealScreenSize()
         val fresh = AccessibilityNodeMapper.capture(root)
-        val blockedByFreshTree = try {
-            fresh.hasPasswordOrEditable ||
-                ImageViewerContextDetector.isImageViewerContext(targetPackage, currentActivityName, fresh.nodes) ||
-                activeMatcher.hasProtectedAccessibilitySignal(fresh.nodes) ||
-                activeMatcher.isSplashTemplateSafetyVetoed(targetPackage, fresh.nodes, screenW, screenH)
+        try {
+            if (ImageViewerContextDetector.isImageViewerContext(targetPackage, currentActivityName, fresh.nodes)) {
+                coordinator.onLayer1SafetyVeto("tap_image_viewer")
+                return
+            }
+            if (blocksOcr(targetPackage, fresh, activeMatcher, screenW, screenH)) return
         } finally {
             fresh.recycleLegacyNodes()
-        }
-        if (blockedByFreshTree) {
-            coordinator.onLayer1SafetyVeto()
-            return
         }
 
         // 5. Enforce shared splash cooldown & screen bounds
         val splashCooldownKey = "$targetPackage:${BlockType.SPLASH_SKIP.dbValue}"
-        if (!cooldownTracker.canTrigger(splashCooldownKey, now, 2_000L)) {
-            coordinator.markTapResult(sessionId, false)
+        if (hasPendingVerificationFor(targetPackage) || !cooldownTracker.canTrigger(splashCooldownKey, now, 2_000L)) {
+            coordinator.markTapResult(sessionId, false, "shared_cooldown")
             return
         }
         if (decision.tapX !in 1 until screenW || decision.tapY !in 1 until screenH) {
-            coordinator.markTapResult(sessionId, false)
+            coordinator.markTapResult(sessionId, false, "outside_display")
             return
         }
 
@@ -1520,13 +1377,13 @@ class QingPingAccessibilityService : AccessibilityService() {
                 schedulePostActionVerification(snapshot, ocrSessionId = sessionId)
             },
             onCancel = {
-                coordinator.markTapResult(sessionId, false)
+                coordinator.markTapResult(sessionId, false, "gesture_cancelled")
             }
         )
         if (submitted) {
             cooldownTracker.record(splashCooldownKey, now)
         } else {
-            coordinator.markTapResult(sessionId, false)
+            coordinator.markTapResult(sessionId, false, "gesture_rejected")
         }
     }
 

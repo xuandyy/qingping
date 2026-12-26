@@ -87,7 +87,18 @@ class OcrFallbackCoordinator(
         scheduleIdleUnload()
     }
 
+    private fun reportActiveSession(outcome: String, reason: String) {
+        val pkg = samplingGate.activePackage ?: return
+        val now = elapsedTimeProvider()
+        val id = samplingGate.sessionId
+        if (samplingGate.needsRecheck(id, pkg, now) || samplingGate.isSessionStillValid(id, pkg, now)) {
+            val request = synchronized(jobLock) { latestRequest }
+            onDiagnostic?.invoke(pkg, request?.activityName, STAGE_LAYER2_OCR, outcome, reason)
+        }
+    }
+
     fun onSessionInvalidated(reason: String) {
+        if (reason != "ignored_pkg") reportActiveSession("INTERRUPTED", reason)
         cancelAllJobsAndClearRequest()
         samplingGate.onSessionInvalidated(reason)
         if (!closed) {
@@ -103,7 +114,21 @@ class OcrFallbackCoordinator(
         }
     }
 
-    fun onLayer1SafetyVeto() {
+    fun pauseForRecheck(pkg: String, activity: String?, reason: String, rescan: () -> Unit) {
+        val id = samplingGate.pauseForRecheck(pkg, elapsedTimeProvider()) ?: return
+        cancelAllJobsAndClearRequest()
+        scheduleIdleUnload()
+        onDiagnostic?.invoke(pkg, activity, STAGE_LAYER2_OCR, "PAUSED", reason)
+        // One fresh accessibility scan only. A persistent field cannot start a polling loop.
+        mainHandler.postDelayed({
+            if (!closed && currentPackageProvider() == pkg &&
+                samplingGate.needsRecheck(id, pkg, elapsedTimeProvider())
+            ) rescan()
+        }, 450L)
+    }
+
+    fun onLayer1SafetyVeto(reason: String? = null) {
+        if (reason != null) reportActiveSession("VETOED", reason)
         cancelAllJobsAndClearRequest()
         samplingGate.onLayer1SafetyVeto()
         if (!closed) {
@@ -132,7 +157,8 @@ class OcrFallbackCoordinator(
         return samplingGate.isSessionStillValid(sessionId, currentPackage, elapsedNow)
     }
 
-    fun markTapResult(sessionId: Long, succeeded: Boolean) {
+    fun markTapResult(sessionId: Long, succeeded: Boolean, failure: String? = null) {
+        if (failure != null && sessionId == samplingGate.sessionId) reportActiveSession("TAP_ABORTED", failure)
         samplingGate.markCaptureFinished(sessionId, succeededTap = succeeded)
         if (!closed) {
             scheduleIdleUnload()
@@ -152,7 +178,8 @@ class OcrFallbackCoordinator(
         onScreenshotCapableChanged: (Boolean) -> Unit,
         onTapDecision: (sessionId: Long, packageName: String, decision: OcrMatchDecision.TapTarget) -> Unit,
         isMiniProgramHost: Boolean = false,
-        customOcrRules: List<CustomOcrRule> = emptyList()
+        customOcrRules: List<CustomOcrRule> = emptyList(),
+        completeTree: Boolean = true
     ) {
         if (closed) return
         if (hasProtectedAccessibilityNode) {
@@ -160,6 +187,9 @@ class OcrFallbackCoordinator(
             return
         }
 
+        if (completeTree && samplingGate.resumeAfterSafeScan(packageName, elapsedNow)) {
+            onDiagnostic?.invoke(packageName, activityName, STAGE_LAYER2_OCR, "RESUMED", "fresh_safe_tree")
+        }
         val request = FallbackRequest(
             service = service,
             packageName = packageName,
@@ -492,6 +522,7 @@ class OcrFallbackCoordinator(
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Throwable) {
+            reportDiagnostic(request, OUTCOME_CAPTURE_FAILED, "ocr_processing_error")
             samplingGate.markCaptureFinished(sessionId, succeededTap = false)
         } finally {
             if (!dispatchedTap) {

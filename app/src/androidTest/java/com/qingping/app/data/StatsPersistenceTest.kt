@@ -4,6 +4,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.qingping.app.model.BlockType
 import com.qingping.app.model.StatsRange
+import com.qingping.app.model.BlockAttempt
+import com.qingping.app.model.VerificationOutcome
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -48,6 +50,33 @@ class StatsPersistenceTest {
             db.close()
             base.deleteDatabase(dbName)
             dir.deleteRecursively()
+        }
+    }
+
+    @Test fun retryUpdatesOnlyItsOwnFailedAttempt() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "retry-test-${UUID.randomUUID()}.db"
+        val db = QingPingDatabaseHelper(context, name)
+        try {
+            val repo = QingPingRepository(context, db)
+            val done = CountDownLatch(3)
+            val retry = BlockAttempt()
+            fun record(attempt: BlockAttempt, outcome: VerificationOutcome) {
+                repo.recordBlockAsync("fixture", BlockType.SPLASH_SKIP, "跳过",
+                    verificationOutcome = outcome, attempt = attempt) { done.countDown() }
+            }
+            record(retry, VerificationOutcome.NO_EFFECT)
+            record(BlockAttempt(), VerificationOutcome.NO_EFFECT)
+            record(retry, VerificationOutcome.CONFIRMED_SKIPPED)
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            val events = repo.getRecentEvents("fixture")
+            assertEquals(2, events.size)
+            assertEquals(VerificationOutcome.CONFIRMED_SKIPPED, events.minBy { it.id }.verificationOutcome)
+            assertEquals(VerificationOutcome.NO_EFFECT, events.maxBy { it.id }.verificationOutcome)
+            assertEquals(1, repo.getSummary().totalCount)
+        } finally {
+            db.close()
+            context.deleteDatabase(name)
         }
     }
 

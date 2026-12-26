@@ -19,6 +19,7 @@ import java.util.Locale
 import com.qingping.app.model.AppBlockStat
 import com.qingping.app.model.AppConfig
 import com.qingping.app.model.BlockEvent
+import com.qingping.app.model.BlockAttempt
 import com.qingping.app.model.BlockType
 import com.qingping.app.model.DiagnosticEvent
 import com.qingping.app.model.KeepAliveStatus
@@ -413,6 +414,7 @@ class QingPingRepository(context: Context, private val db: QingPingDatabaseHelpe
         timestampMs: Long = System.currentTimeMillis(),
         verificationOutcome: VerificationOutcome = VerificationOutcome.CONFIRMED_SKIPPED,
         ruleSource: RuleSource = RuleSource.BUILTIN,
+        attempt: BlockAttempt? = null,
         onRecorded: (() -> Unit)? = null
     ) {
         ioExecutor.execute {
@@ -426,8 +428,11 @@ class QingPingRepository(context: Context, private val db: QingPingDatabaseHelpe
                         timestampMs = timestampMs,
                         verificationOutcome = verificationOutcome,
                         ruleSource = ruleSource
-                    )
-                )
+                    ),
+                    retryOf = attempt?.failedRowId
+                ).also { id ->
+                    attempt?.failedRowId = id.takeIf { verificationOutcome == VerificationOutcome.NO_EFFECT }
+                }
             } catch (e: android.database.SQLException) {
                 android.util.Log.w("QingPingStats", "Record failed: " + e.javaClass.simpleName)
                 -1L

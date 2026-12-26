@@ -92,7 +92,7 @@ class QingPingDatabaseHelper(context: Context, databaseName: String = DB_NAME) :
         return columns
     }
 
-    fun insertEvent(event: BlockEvent): Long {
+    fun insertEvent(event: BlockEvent, retryOf: Long? = null): Long {
         val values = ContentValues().apply {
             put("package_name", event.packageName)
             put("block_type", event.blockType.dbValue)
@@ -102,6 +102,12 @@ class QingPingDatabaseHelper(context: Context, databaseName: String = DB_NAME) :
             put("verification_outcome", event.verificationOutcome.name)
             put("rule_source", event.ruleSource.name)
         }
+        if (retryOf != null && writableDatabase.update(
+                TABLE_EVENTS, values,
+                "id = ? AND package_name = ? AND verification_outcome = ?",
+                arrayOf(retryOf.toString(), event.packageName, VerificationOutcome.NO_EFFECT.name)
+            ) == 1
+        ) return retryOf
         return writableDatabase.insertOrThrow(TABLE_EVENTS, null, values)
     }
 

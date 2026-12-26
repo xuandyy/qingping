@@ -519,6 +519,33 @@ class OcrFallbackEngineTest {
     }
 
     @Test
+    fun transientEditInvalidatesOldFramesButPreservesBudgetAndSafetyVeto() {
+        val gate = OcrSamplingGate(maxAttemptsPerWindow = 2)
+        val pkg = "com.tencent.qqlive"
+        val old = gate.onPackageEntered(pkg, 1000)
+        assertTrue(gate.markCaptureStarted(old, 1350))
+        val paused = checkNotNull(gate.pauseForRecheck(pkg, 1400))
+        assertFalse(gate.isSessionStillValid(old, pkg, 1500))
+        assertEquals(null, gate.pauseForRecheck(pkg, 1600))
+        assertTrue(gate.evaluateSchedule(pkg, 1700) is ScheduleDecision.Skip)
+        assertFalse(gate.resumeAfterSafeScan("other", 1800))
+        assertTrue(gate.resumeAfterSafeScan(pkg, 1850))
+        gate.markCaptureFinished(old, succeededTap = true)
+        assertEquals(ScheduleDecision.DelayUntil(650, paused), gate.evaluateSchedule(pkg, 1850))
+        assertTrue(gate.markCaptureStarted(paused, 2500))
+        gate.markCaptureFinished(paused, false)
+        assertEquals(ScheduleDecision.Skip("max_attempts_reached"), gate.evaluateSchedule(pkg, 4000))
+        gate.onPackageEntered(pkg, 5000)
+        gate.pauseForRecheck(pkg, 5100)
+        assertFalse(gate.resumeAfterSafeScan(pkg, 14500))
+        gate.onPackageEntered(pkg, 15000)
+        gate.pauseForRecheck(pkg, 15100)
+        gate.onLayer1SafetyVeto()
+        assertFalse(gate.resumeAfterSafeScan(pkg, 15500))
+        assertTrue(gate.evaluateSchedule(pkg, 15500) is ScheduleDecision.Skip)
+    }
+
+    @Test
     fun samplingGateEnforcesSettleDelayIntervalMaxAttemptsAndWindowCutoff() {
         val gate = OcrSamplingGate()
         val pkg = "com.example.video"

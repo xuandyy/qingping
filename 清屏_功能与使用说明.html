@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light dark" />
-  <title>清屏 v1.2.0 · 功能与使用说明</title>
+  <title>清屏 v1.2.1 · 功能与使用说明</title>
   <style>
     :root {
       --canvas: #F5F7FA;
@@ -1003,14 +1003,14 @@
 <body>
   <nav class="toc-wrap" aria-label="文档快速目录">
     <div class="toc-inner">
-      <span class="toc-brand">清屏 v1.2.0</span>
+      <span class="toc-brand">清屏 v1.2.1</span>
       <a class="toc-link" href="#positioning">产品定位</a>
       <a class="toc-link" href="#dual-layer">双层跳过机制</a>
       <a class="toc-link" href="#reconnect">断连排查与自动重连</a>
       <a class="toc-link" href="#keepalive">保活与受限设置</a>
       <a class="toc-link" href="#privacy">隐私与零联网清单</a>
       <a class="toc-link" href="#faq">FAQ 与能力边界</a>
-      <a class="toc-link" href="#changelog">v1.2.0 更新说明</a>
+      <a class="toc-link" href="#changelog">v1.2.1 更新说明</a>
     </div>
   </nav>
 
@@ -1032,7 +1032,7 @@
           </div>
         </div>
         <div class="meta-tags">
-          <span class="pill cobalt">v1.2.0</span>
+          <span class="pill cobalt">v1.2.1</span>
           <span class="pill green">零联网权限</span>
           <span class="pill">纯本地单文件文档</span>
         </div>
@@ -1136,7 +1136,7 @@
 
       <div class="callout info" style="margin-top: 14px;">
         <div class="callout-title">点后结果复查与真实统计口径（纯本地 SQLite）</div>
-        每次执行跳过或弹窗取消后，清屏会进行短暂的<strong>点后结果复查</strong>，自动区分<strong>「已确认跳过 / 未生效 / 疑似误点 / 待确认」</strong>四类状态；首页总拦截数与节省时间<strong>只计入已确认拦截，绝不虚报</strong>，未生效与疑似误点保留在单应用明细中供排查。拦截统计支持按 <strong>今日 / 近 7 天 / 全部</strong> 查看并展示真实系统图标，明细区分「开屏跳过」「本地OCR跳过」「弹窗拦截」「误触拉回」，只保存预设规则说明、<strong>不保存任何页面文字</strong>；未完成或被取消的手势不计数，随时支持单应用或全量清空。
+        每次执行跳过或弹窗取消后，清屏会进行短暂的<strong>点后结果复查</strong>，自动区分<strong>「已确认跳过 / 未生效 / 疑似误点 / 待确认」</strong>四类状态；首页总拦截数与节省时间<strong>只计入已确认拦截</strong>，未生效与疑似误点保留在单应用明细中供排查。拦截统计支持按 <strong>今日 / 近 7 天 / 全部</strong> 查看并展示真实系统图标，明细区分「开屏跳过」「本地OCR跳过」「弹窗拦截」「误触拉回」，只保存预设规则说明、<strong>不保存任何页面文字</strong>；未完成或被取消的手势不计数，随时支持单应用或全量清空。
       </div>
 
       <div class="grid-2" style="margin-top: 14px;">
@@ -1612,8 +1612,19 @@
       <div class="card">
         <div class="release-block">
           <div class="release-head">
-            <span class="release-ver">v1.2.0</span>
+            <span class="release-ver">v1.2.1</span>
             <span class="pill cobalt">当前版本</span>
+          </div>
+          <ul class="clean-list">
+            <li><strong>启动时恢复识别。</strong>未聚焦的普通输入框短暂出现时暂停 OCR，450 毫秒后复查一次。输入框消失且界面安全才会恢复，原有采样次数和时间上限不变。密码、正在输入、支付和授权等敏感状态仍会终止本轮 OCR。</li>
+            <li><strong>点后复查。</strong>跳过后约 650 毫秒检查效果，结果不明确时在点击后约 1.2 秒复查。连续两次确认原按钮仍在才判为「未生效」。同一按钮的安全补点与原点击合并显示。</li>
+            <li><strong>区分返回桌面和疑似误点。</strong>回到桌面或切换到不明确的目标记为「待确认」。短时间内直接进入已识别的浏览器、应用商店或电商应用才可能标为「疑似误点」。历史明细保持原样。</li>
+            <li><strong>截图教学与诊断。</strong>支持从长句截选广告短语，识别翻转提示、互动广告和 Wi-Fi 预加载标识。截图命中只说明该画面满足规则，自动跳过还会检查实时窗口。诊断可查看 OCR 暂停、恢复及安全否决原因。</li>
+          </ul>
+        </div>
+        <div class="release-block">
+          <div class="release-head">
+            <span class="release-ver">v1.2.0</span>
           </div>
           <ul class="clean-list">
             <li><strong>看图防误触：</strong>进入聊天、浏览器或相册图片预览页时自动暂停 OCR 与点击，不再误点保存或转发的开屏广告截图。</li>
@@ -1643,7 +1654,7 @@
           </div>
           <ul class="clean-list">
             <li><strong>后台切回广告跳过与小程序开屏补查：</strong>从后台或锁屏返回应用后开启 5 秒热切开屏检测窗，隔离系统选图/选文件场景且不扩大误触拉回范围；新增微信/支付宝小程序开屏本地 OCR 补查，仅识别左上角广告出口并硬排除右上角退出胶囊，要求同时满足跳过语义、广告标识与 ≥2 秒短倒计时，自动跳过支付、登录与验证页面。</li>
-            <li><strong>点后结果复查与真实统计口径：</strong>执行跳过或弹窗取消后新增点后结果复查，区分「已确认跳过 / 未生效 / 疑似误点 / 待确认」；首页总数与节省时间只计入已确认拦截，绝不虚报，未生效与疑似误点保留在单应用明细中供排查。</li>
+            <li><strong>点后结果复查与真实统计口径：</strong>执行跳过或弹窗取消后新增点后结果复查，区分「已确认跳过 / 未生效 / 疑似误点 / 待确认」；首页总数与节省时间只计入已确认拦截，未生效与疑似误点保留在单应用明细中供排查。</li>
             <li><strong>规则治理与清屏原生 JSON 外部导入：</strong>设置页新增「规则治理与外部导入」，支持通过系统文件选择器纯离线导入清屏原生 JSON 规则包并预览冲突覆写提示，支持单条启停（禁用后自动回退内置）与一键恢复默认；严格拒绝固定坐标（<code>tapPoint</code>）、高危词及受保护系统/支付包名，内置排除词与支付安全保护不可覆写。</li>
             <li><strong>隐私脱敏诊断日志导出：</strong>设置页新增诊断日志查看、离线导出与一键清空，本地环形保留最多 7 天 / 500 条脱敏状态码，不含页面文字、截图或文件路径，继续坚持零网络权限与纯离线运行。</li>
             <li><strong>防静默失效兜底与正式版体积压缩：</strong>针对覆盖升级后部分系统省略连接回调的情况新增自动补初始化兜底，防止无障碍静默失效；正式版开启 R8 代码压缩与资源裁剪瘦身（仅打包 <code>arm64-v8a</code>），并内置防误删保护与离线发布核验。</li>
@@ -1686,7 +1697,7 @@
     </section>
 
     <footer>
-      <span>清屏（<code>com.qingping.app</code>）· v1.2.0 功能与使用说明</span>
+      <span>清屏（<code>com.qingping.app</code>）· v1.2.1 功能与使用说明</span>
       <span>单文件离线文档 · 无外部依赖 · 支持手机/电脑阅读与直接打印</span>
     </footer>
   </main>

@@ -34,20 +34,18 @@ class ActionOutcomeVerifierTest {
         observedActivity: String? = "com.example.app.SplashActivity",
         observedWindowId: Int? = 12,
         isScreenInteractive: Boolean = true,
-        isExternalLandingPackage: Boolean = false,
         isTransientSystemPackage: Boolean = false,
         sameAdCandidateStillPresent: Boolean = false,
-        adEvidenceNearActedBounds: Boolean = false,
+        unresolvedAdEvidence: Boolean = false,
         rootAvailable: Boolean = true
     ) = PostActionObservation(
         observedPackage = observedPackage,
         observedActivity = observedActivity,
         observedWindowId = observedWindowId,
         isScreenInteractive = isScreenInteractive,
-        isExternalLandingPackage = isExternalLandingPackage,
         isTransientSystemPackage = isTransientSystemPackage,
         sameAdCandidateStillPresent = sameAdCandidateStillPresent,
-        adEvidenceNearActedBounds = adEvidenceNearActedBounds,
+        unresolvedAdEvidence = unresolvedAdEvidence,
         rootAvailable = rootAvailable
     )
 
@@ -75,47 +73,41 @@ class ActionOutcomeVerifierTest {
     }
 
     @Test
-    fun packageSwitchToExternalLandingMarksSuspectedMisclick() {
+    fun onlyADirectPromptWindowSwitchToKnownDestinationIsSuspicious() {
         val snap = snapshot()
-
-        val misclick = ActionOutcomeVerifier.evaluate(
-            snap,
-            observation(
-                observedPackage = "com.android.chrome",
-                isExternalLandingPackage = true
-            )
-        )
-        assertEquals(VerificationOutcome.SUSPECTED_MISCLICK, misclick.outcome)
-        assertEquals("jumped_external_landing", misclick.reasonCode)
-
-        val safeSwitch = ActionOutcomeVerifier.evaluate(
-            snap,
-            observation(
-                observedPackage = "com.tencent.mm",
-                isExternalLandingPackage = false
-            )
-        )
-        assertEquals(VerificationOutcome.UNVERIFIED, safeSwitch.outcome)
-        assertEquals("switched_safe_package", safeSwitch.reasonCode)
+        fun switch(pkg: String, delay: Long = 150, direct: Boolean = true) =
+            ActionOutcomeVerifier.evaluateSwitch(snap, pkg, snap.actionElapsedMs + delay, direct,
+                setOf("com.miui.home"), setOf("com.tencent.mm"))
+        assertEquals(VerificationOutcome.SUSPECTED_MISCLICK, switch("com.android.chrome").outcome)
+        assertEquals(VerificationOutcome.UNVERIFIED, switch("com.android.chrome", 800).outcome)
+        assertEquals(VerificationOutcome.UNVERIFIED, switch("com.android.chrome", direct = false).outcome)
+        assertEquals(VerificationOutcome.UNVERIFIED, switch("com.tencent.mm").outcome)
+        assertEquals(VerificationOutcome.UNVERIFIED, switch("com.unknown").outcome)
+        assertEquals("returned_home", switch("com.miui.home").reasonCode)
+        val delayed = observation(observedPackage = "com.android.chrome")
+        assertEquals(VerificationOutcome.UNVERIFIED, ActionOutcomeVerifier.evaluate(snap, delayed).outcome)
     }
 
     @Test
-    fun samePackageAdStillPresentOrNearBoundsMarksNoEffect() {
+    fun onlyTheSameTargetOnBothChecksCanTriggerRetry() {
         val snap = snapshot()
-
-        val stillPresent = ActionOutcomeVerifier.evaluate(
-            snap,
-            observation(sameAdCandidateStillPresent = true)
-        )
-        assertEquals(VerificationOutcome.NO_EFFECT, stillPresent.outcome)
-        assertEquals("same_candidate_still_present", stillPresent.reasonCode)
-
-        val nearBounds = ActionOutcomeVerifier.evaluate(
-            snap,
-            observation(adEvidenceNearActedBounds = true)
-        )
-        assertEquals(VerificationOutcome.NO_EFFECT, nearBounds.outcome)
-        assertEquals("ad_evidence_near_bounds", nearBounds.reasonCode)
+        val present = observation(sameAdCandidateStillPresent = true)
+        val first = ActionOutcomeVerifier.evaluate(snap, present)
+        assertTrue(first.recheck)
+        assertEquals(VerificationOutcome.UNVERIFIED, first.outcome)
+        assertEquals(VerificationOutcome.NO_EFFECT, ActionOutcomeVerifier.evaluate(snap, present, present).outcome)
+        val gone = ActionOutcomeVerifier.evaluate(snap, observation(), present)
+        assertEquals(VerificationOutcome.CONFIRMED_SKIPPED, gone.outcome)
+        assertFalse(gone.recheck)
+        val weak = observation(unresolvedAdEvidence = true)
+        assertTrue(ActionOutcomeVerifier.evaluate(snap, weak).recheck)
+        assertEquals(VerificationOutcome.UNVERIFIED, ActionOutcomeVerifier.evaluate(snap, weak, weak).outcome)
+        assertEquals(VerificationOutcome.UNVERIFIED, ActionOutcomeVerifier.evaluate(snap, present, weak).outcome)
+        assertFalse(ActionOutcomeVerifier.evaluate(snap, weak, weak).recheck)
+        assertFalse(ActionOutcomeVerifier.sameTarget(snap, 14, snap.actedBounds!!, "跳过"))
+        assertFalse(ActionOutcomeVerifier.sameTarget(snap, 12, UiRect(20, 100, 100, 160), "跳过"))
+        assertFalse(ActionOutcomeVerifier.sameTarget(snap, 12, snap.actedBounds, "另一条规则"))
+        assertTrue(ActionOutcomeVerifier.sameTarget(snap, 12, UiRect(865, 105, 1025, 165), "跳过"))
     }
 
     @Test
@@ -129,8 +121,8 @@ class ActionOutcomeVerifierTest {
                 rootAvailable = false
             )
         )
-        assertEquals(VerificationOutcome.CONFIRMED_SKIPPED, activityChanged.outcome)
-        assertEquals("activity_changed", activityChanged.reasonCode)
+        assertEquals(VerificationOutcome.UNVERIFIED, activityChanged.outcome)
+        assertTrue(activityChanged.recheck)
 
         val targetDisappeared = ActionOutcomeVerifier.evaluate(
             snap,
@@ -172,11 +164,11 @@ class ActionOutcomeVerifierTest {
             )
         )
 
-        assertTrue(ActionOutcomeVerifier.isExternalLandingPackage("com.miui.home", source, launchers, safeBridges))
+        assertFalse(ActionOutcomeVerifier.isExternalLandingPackage("com.miui.home", source, launchers, safeBridges))
         assertTrue(ActionOutcomeVerifier.isExternalLandingPackage("com.android.chrome", source, launchers, safeBridges))
         assertTrue(ActionOutcomeVerifier.isExternalLandingPackage("com.xiaomi.market", source, launchers, safeBridges))
         assertTrue(ActionOutcomeVerifier.isExternalLandingPackage("com.taobao.taobao", source, launchers, safeBridges))
-        assertTrue(ActionOutcomeVerifier.isExternalLandingPackage("com.unknown.landing", source, launchers, safeBridges))
+        assertFalse(ActionOutcomeVerifier.isExternalLandingPackage("com.unknown.landing", source, launchers, safeBridges))
     }
 
     @Test

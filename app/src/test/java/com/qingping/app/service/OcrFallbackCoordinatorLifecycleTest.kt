@@ -40,6 +40,27 @@ class OcrFallbackCoordinatorLifecycleTest {
     }
 
     @Test
+    fun reportsOnlyActiveSessionInterruptionAndSafetyVetoOnce() {
+        val diagnostics = mutableListOf<String>()
+        val coordinator = OcrFallbackCoordinator(
+            recognizer = FakeLocalOcrRecognizer(),
+            elapsedTimeProvider = { 1200L },
+            onDiagnostic = { _, _, _, outcome, reason -> diagnostics += "$outcome/$reason" }
+        )
+        try {
+            coordinator.onPackageEntered("com.demo", 1000)
+            coordinator.onSessionInvalidated("system_ui")
+            coordinator.onSessionInvalidated("system_ui")
+            coordinator.onPackageEntered("com.demo", 1100)
+            coordinator.onLayer1SafetyVeto("sensitive_input")
+            coordinator.onLayer1SafetyVeto("sensitive_input")
+            assertEquals(listOf("INTERRUPTED/system_ui", "VETOED/sensitive_input"), diagnostics)
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun onDisabledCancelsPendingJobsAndClosesRecognizerImmediately() {
         val fakeRecognizer = FakeLocalOcrRecognizer()
         val gate = OcrSamplingGate(

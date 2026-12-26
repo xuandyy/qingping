@@ -1,5 +1,6 @@
 package com.qingping.app.engine
 
+import com.qingping.app.model.BlockAttempt
 import com.qingping.app.model.BlockType
 import com.qingping.app.model.RuleSource
 import com.qingping.app.model.VerificationOutcome
@@ -15,7 +16,8 @@ data class PendingActionSnapshot(
     val actedBounds: UiRect?,
     val wasOcr: Boolean,
     val actionElapsedMs: Long,
-    val usedAccessibilityClick: Boolean = false
+    val usedAccessibilityClick: Boolean = false,
+    val attempt: BlockAttempt = BlockAttempt()
 )
 
 data class PostActionObservation(
@@ -23,16 +25,16 @@ data class PostActionObservation(
     val observedActivity: String?,
     val observedWindowId: Int?,
     val isScreenInteractive: Boolean,
-    val isExternalLandingPackage: Boolean,
     val isTransientSystemPackage: Boolean,
     val sameAdCandidateStillPresent: Boolean,
-    val adEvidenceNearActedBounds: Boolean,
+    val unresolvedAdEvidence: Boolean,
     val rootAvailable: Boolean
 )
 
 data class VerificationResult(
     val outcome: VerificationOutcome,
-    val reasonCode: String
+    val reasonCode: String,
+    val recheck: Boolean = false
 )
 
 /**
@@ -48,11 +50,13 @@ object ActionOutcomeVerifier {
     private const val NEAR_WIDTH_TOLERANCE_RATIO = 0.08f
     private const val NEAR_HEIGHT_TOLERANCE_RATIO = 0.06f
 
-    /**
-     * Returns true when [pkg] represents an external landing destination different from
-     * [sourcePkg] — such as a launcher, browser, app store, e-commerce app, or unknown external
-     * app not listed in [safeBridgePackages].
-     */
+    // Conservative attribution for statistics only. Never use this list to drive BACK or a tap.
+    private val commonDestinations = setOf(
+        "com.android.chrome", "com.android.browser", "com.vivo.browser", "com.huawei.browser",
+        "com.android.vending", "com.xiaomi.market", "com.bbk.appstore", "com.huawei.appmarket",
+        "com.taobao.taobao", "com.jingdong.app.mall", "com.xunmeng.pinduoduo"
+    )
+
     fun isExternalLandingPackage(
         pkg: String?,
         sourcePkg: String,
@@ -60,51 +64,62 @@ object ActionOutcomeVerifier {
         safeBridgePackages: Set<String>
     ): Boolean {
         if (pkg.isNullOrBlank() || pkg == sourcePkg) return false
-        if (pkg in launcherPackages) return true
+        if (pkg in launcherPackages) return false
         if (pkg in safeBridgePackages) return false
-        if (isTransientSystemPackage(pkg)) return false
-        return true
+        return pkg in commonDestinations
+    }
+
+    fun evaluateSwitch(
+        snapshot: PendingActionSnapshot,
+        pkg: String,
+        elapsedNow: Long,
+        directWindowChange: Boolean,
+        launcherPackages: Set<String>,
+        safeBridgePackages: Set<String>
+    ): VerificationResult = when {
+        pkg in launcherPackages -> VerificationResult(VerificationOutcome.UNVERIFIED, "returned_home")
+        directWindowChange && elapsedNow - snapshot.actionElapsedMs in 0L..DEFAULT_VERIFY_DELAY_MS &&
+            isExternalLandingPackage(pkg, snapshot.sourcePackage, launcherPackages, safeBridgePackages) ->
+            VerificationResult(VerificationOutcome.SUSPECTED_MISCLICK, "jumped_external_landing")
+        else -> VerificationResult(VerificationOutcome.UNVERIFIED, "switched_package")
+    }
+
+    fun sameTarget(snapshot: PendingActionSnapshot, windowId: Int, bounds: UiRect, label: String): Boolean {
+        val acted = snapshot.actedBounds ?: return false
+        return snapshot.windowId == windowId && (snapshot.wasOcr || label == snapshot.ruleLabel) &&
+            bounds.isNonEmpty && acted.centerX in bounds.left until bounds.right &&
+            acted.centerY in bounds.top until bounds.bottom
     }
 
     fun evaluate(
         snapshot: PendingActionSnapshot,
-        obs: PostActionObservation
+        obs: PostActionObservation,
+        previous: PostActionObservation? = null
     ): VerificationResult {
-        if (!obs.isScreenInteractive) {
-            return VerificationResult(VerificationOutcome.UNVERIFIED, "screen_off")
-        }
-        if (obs.isTransientSystemPackage) {
-            return VerificationResult(VerificationOutcome.UNVERIFIED, "transient_system")
-        }
-        if (obs.observedPackage.isNullOrBlank()) {
-            return VerificationResult(VerificationOutcome.UNVERIFIED, "no_package")
-        }
+        fun uncertain(reason: String) =
+            VerificationResult(VerificationOutcome.UNVERIFIED, reason, recheck = previous == null)
 
+        if (!obs.isScreenInteractive) return VerificationResult(VerificationOutcome.UNVERIFIED, "screen_off")
+        if (obs.isTransientSystemPackage) return uncertain("transient_system")
+        if (obs.observedPackage.isNullOrBlank()) return uncertain("no_package")
+        if (!obs.rootAvailable) return uncertain("no_fresh_root")
         if (obs.observedPackage != snapshot.sourcePackage) {
-            return if (obs.isExternalLandingPackage) {
-                VerificationResult(VerificationOutcome.SUSPECTED_MISCLICK, "jumped_external_landing")
-            } else {
-                VerificationResult(VerificationOutcome.UNVERIFIED, "switched_safe_package")
-            }
+            return VerificationResult(VerificationOutcome.UNVERIFIED, "switched_package")
         }
 
-        // Still in the source package.
         if (obs.sameAdCandidateStillPresent) {
-            return VerificationResult(VerificationOutcome.NO_EFFECT, "same_candidate_still_present")
+            if (previous?.sameAdCandidateStillPresent == true &&
+                obs.observedWindowId == snapshot.windowId && previous.observedWindowId == snapshot.windowId
+            ) {
+                return VerificationResult(VerificationOutcome.NO_EFFECT, "same_candidate_still_present")
+            }
+            return uncertain("candidate_needs_recheck")
         }
-        if (obs.adEvidenceNearActedBounds) {
-            return VerificationResult(VerificationOutcome.NO_EFFECT, "ad_evidence_near_bounds")
-        }
-        if (snapshot.sourceActivity != null &&
-            obs.observedActivity != null &&
+        if (obs.unresolvedAdEvidence) return uncertain("ad_evidence_without_target")
+        val changed = snapshot.sourceActivity != null && obs.observedActivity != null &&
             obs.observedActivity != snapshot.sourceActivity
-        ) {
-            return VerificationResult(VerificationOutcome.CONFIRMED_SKIPPED, "activity_changed")
-        }
-        if (obs.rootAvailable) {
-            return VerificationResult(VerificationOutcome.CONFIRMED_SKIPPED, "target_disappeared")
-        }
-        return VerificationResult(VerificationOutcome.UNVERIFIED, "no_fresh_root")
+        return VerificationResult(VerificationOutcome.CONFIRMED_SKIPPED,
+            if (changed) "activity_changed" else "target_disappeared")
     }
 
     /**
@@ -130,17 +145,5 @@ object ActionOutcomeVerifier {
             a.right + tolX >= b.left &&
             a.top - tolY <= b.bottom &&
             a.bottom + tolY >= b.top
-    }
-
-    private fun isTransientSystemPackage(pkg: String): Boolean {
-        return pkg == "com.android.systemui" ||
-            pkg == "android" ||
-            pkg == "com.android.intentresolver" ||
-            pkg.contains("inputmethod", ignoreCase = true) ||
-            pkg.contains("permissioncontroller", ignoreCase = true) ||
-            pkg == "com.tencent.wetype" ||
-            pkg == "com.baidu.input" ||
-            pkg == "com.baidu.input_huawei" ||
-            pkg == "com.samsung.android.honeyboard"
     }
 }

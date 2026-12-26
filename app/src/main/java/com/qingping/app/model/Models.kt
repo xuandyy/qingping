@@ -44,6 +44,11 @@ enum class VerificationOutcome(val displayName: String, val countsTowardSuccess:
     }
 }
 
+/** Shared only by an original click and its verified retry. Accessed on the stats writer. */
+class BlockAttempt {
+    internal var failedRowId: Long? = null
+}
+
 data class BlockEvent(
     val id: Long = 0L,
     val packageName: String,
