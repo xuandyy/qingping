@@ -17,6 +17,11 @@ internal object SplashAdDisclosure {
     )
     private val preloaded = Regex(preload, RegexOption.IGNORE_CASE)
 
+    private val wifiDisclosure = Regex("""(?:互动广告$SEP?)?已Wi-?Fi预加载""", RegexOption.IGNORE_CASE)
+
+    fun isStandaloneEvidence(compact: String): Boolean =
+        compact == "翻转手机" || compact == "互动广告" || wifiDisclosure.matches(compact)
+
     private val motionCore =
         """(?:摇一摇(?:手机)?|(?:摇动|晃动|摇晃|轻摇|扭动|转动|旋转|翻转|前倾|倾斜|轻斜|抬起)手机|晃一晃|扭一扭|左右扭动|前后倾斜|左右倾斜|向上滑动|向上滑一滑|上滑|滑动屏幕|滑动页面|滑一滑|划一划|擦一擦|刮一刮|向右滑动|向左滑动|全屏可点|点击全屏)"""
     private val motion =
@@ -172,7 +177,7 @@ internal object SplashAdDisclosure {
         val hasHeader = edges.any { n -> top(n) && labels(n).any(header::matches) } ||
             badges.any { b ->
                 top(b) && edges.any { n ->
-                    top(n) && labels(n).any(preloaded::matches) &&
+                    n.index != b.index && top(n) && labels(n).any(preloaded::matches) &&
                         kotlin.math.abs(b.bounds.centerY - n.bounds.centerY) < h * .035f &&
                         n.bounds.left >= b.bounds.left && n.bounds.left - b.bounds.right < w * .15f
                 }
@@ -227,7 +232,12 @@ internal object SplashAdDisclosure {
                         low.any { d -> d.index != g.index && followedBy(g.bounds, d.bounds) && labels(d).any(destination::matches) }
                 }
             )
-        return if (hasHeader || hasMotion || hasBadgeWithDest || hasStandaloneSwipeUp || hasStandaloneShakeDest) edges else null
+        if (hasHeader || hasMotion || hasBadgeWithDest || hasStandaloneSwipeUp || hasStandaloneShakeDest) return edges
+        // Only claim the template when we can also check an independent skip control.
+        return edges.takeIf {
+            allowStandalonePromo && edges.any { labels(it).any(::isStandaloneEvidence) } &&
+                findAnchors(edges, w, h).isNotEmpty()
+        }
     }
 
     private fun findAnchors(edges: List<UiNodeSnapshot>, w: Int, h: Int): List<UiNodeSnapshot> =

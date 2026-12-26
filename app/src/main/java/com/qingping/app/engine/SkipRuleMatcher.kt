@@ -109,7 +109,19 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
         it.isVisibleToUser && it.candidateLabels.any { text -> SplashTextNormalizer.compact(text) == label }
     }
 
-    fun hasLaunchAdEvidence(nodes: List<UiNodeSnapshot>): Boolean {
+    fun hasLaunchAdEvidence(nodes: List<UiNodeSnapshot>): Boolean =
+        hasJumpAdEvidence(nodes) || hasStandaloneSplashEvidence(nodes)
+
+    internal fun hasStandaloneSplashEvidence(nodes: List<UiNodeSnapshot>): Boolean =
+        nodes.any { node ->
+            node.isVisibleToUser && node.bounds.isNonEmpty && node.candidateLabels.any {
+                SplashAdDisclosure.isStandaloneEvidence(SplashTextNormalizer.compact(it))
+            }
+        } && !hasAdSettingsScreenSignal(nodes) && !hasOnboardingOrAgreementSignal(nodes) &&
+            !hasNormalAppNavigationUi(nodes, 0, 0) && !hasProtectedAccessibilitySignal(nodes)
+
+    // Standalone splash labels must not extend BACK or dialog cancellation to ordinary pages.
+    internal fun hasJumpAdEvidence(nodes: List<UiNodeSnapshot>): Boolean {
         val visiblePairs = nodes.asSequence()
             .filter { it.isVisibleToUser }
             .flatMap { it.candidateLabels.asSequence() }
@@ -247,11 +259,18 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
             return if (splashSkipEnabled && withinSplashWindow) findYoudaoSkip(nodes, screenWidth, screenHeight)
             else MatchDecision.None
         }
-        SplashAdDisclosure.match(nodes, screenWidth, screenHeight, splashSkipEnabled && withinSplashWindow)?.let { return it }
+        SplashAdDisclosure.match(nodes, screenWidth, screenHeight, splashSkipEnabled && withinSplashWindow)?.let {
+            if (it is MatchDecision.ClickNode &&
+                (hasProtectedAccessibilitySignal(nodes) || hasOnboardingOrAgreementSignal(nodes) ||
+                    hasAdSettingsScreenSignal(nodes) ||
+                    hasAdjacentCommercialDangerNode(nodes, nodes[it.nodeIndex], screenWidth, screenHeight))
+            ) return MatchDecision.None
+            return it
+        }
 
         // 1. 仅在保护窗内拦截外部跳转确认弹窗，且放行支付宝/微信等安全支付跳转
         if (mistapGuardEnabled && withinMistapDialogWindow) {
-            val dialogMatch = findJumpConfirmationCancel(nodes, isAdActivity(activityName) || hasLaunchAdEvidence(nodes))
+            val dialogMatch = findJumpConfirmationCancel(nodes, isAdActivity(activityName) || hasJumpAdEvidence(nodes))
             if (dialogMatch != null) return dialogMatch
         }
 

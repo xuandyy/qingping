@@ -2251,9 +2251,10 @@ class OcrSkipDecisionEngine {
                 }
             }
 
-            // 3. Lower-half standalone swipe/motion splash prompt when screen has no normal app navigation or onboarding UI
+            // An exact flip prompt may appear above the fold. Keep other standalone gestures in the lower half.
             if (!hasMotionAdPrompt) {
-                val hasLowerHalfSwipeUp = motionBlocks.any { item ->
+                val hasStandaloneMotion = motionBlocks.any { item ->
+                    if (item.compact == "翻转手机") return@any true
                     (SWIPE_UP_OCR_REGEX.containsMatchIn(item.compact) ||
                         LOWER_HALF_STANDALONE_MOTION_CUES.any { cue -> item.compact.contains(cue) }) &&
                         item.compact.length <= 16 &&
@@ -2261,7 +2262,7 @@ class OcrSkipDecisionEngine {
                         !item.compact.contains("设置") &&
                         item.block.bounds.top >= screenHeight * SWIPE_UP_DISCLOSURE_MIN_TOP_RATIO
                 }
-                if (hasLowerHalfSwipeUp &&
+                if (hasStandaloneMotion &&
                     !hasNormalAppNavigationUi(normalizedBlocks, screenWidth, screenHeight) &&
                     !hasOnboardingOrConsentUi(normalizedBlocks)
                 ) {

@@ -504,11 +504,11 @@ class QingPingAccessibilityService : AccessibilityService() {
                 return
             }
             val (screenW, screenH) = getRealScreenSize()
-            val hasA11yAdEvidence = activeMatcher.hasLaunchAdEvidence(snapshotResult.nodes)
+            val hasJumpAdEvidence = activeMatcher.hasJumpAdEvidence(snapshotResult.nodes)
             val isAdAct = activeMatcher.isAdActivity(currentActivityName)
             // Keep MisTapJumpGuard pullback strictly within cold-launch splash window (never warm resume/picker).
             if (config.mistapGuardEnabled && withinSplash) {
-                mistapJumpGuard.observeAd(pkg, elapsedNow, hasA11yAdEvidence || isAdAct)
+                mistapJumpGuard.observeAd(pkg, elapsedNow, hasJumpAdEvidence || isAdAct)
             }
             val decision = activeMatcher.findMatch(
                 packageName = pkg,
@@ -551,7 +551,8 @@ class QingPingAccessibilityService : AccessibilityService() {
                         packageName = pkg,
                         activityName = currentActivityName,
                         elapsedNow = elapsedNow,
-                        hasAccessibilityAdEvidence = hasA11yAdEvidence,
+                        hasAccessibilityAdEvidence = hasJumpAdEvidence ||
+                            activeMatcher.hasStandaloneSplashEvidence(snapshotResult.nodes),
                         isAdActivity = isAdAct,
                         hasProtectedAccessibilityNode = false,
                         screenWidth = screenW,

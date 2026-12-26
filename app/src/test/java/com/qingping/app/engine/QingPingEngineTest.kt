@@ -279,6 +279,29 @@ class QingPingEngineTest {
         node(1, contentDescription="跳过 5", bounds=topSkip), node(2, text="摇一摇手机或点击按钮", bounds=bottomCTA),
         node(3, text="跳转至详情页或第三方应用", bounds=UiRect(100,1600,830,1680)))
 
+    @Test fun standaloneSplashLabelsSupportSkippingButNeverAuthorizeDialogCancellation() {
+        val matcher = SkipRuleMatcher(testConfig())
+        for (label in listOf("翻转手机", "互动广告", "已Wi-Fi预加载", "已wi-fi预加载", "已WiFi预加载", "已wifi预加载")) {
+            val evidence = node(0, contentDescription = label, bounds = topAd, clickable = false)
+            val skip = node(1, text = "跳过", bounds = topSkip)
+            assertTrue(label, matcher.hasLaunchAdEvidence(listOf(evidence)))
+            assertEquals(label, MatchDecision.None, generic(listOf(evidence)))
+            val action = generic(listOf(evidence, skip)) as MatchDecision.ClickNode
+            assertEquals(label, skip.index, action.nodeIndex)
+            for (guard in listOf("确认支付", "新手引导", "广告设置")) {
+                val guarded = listOf(evidence, skip, node(2, text = guard, bounds = bottomCTA))
+                assertEquals("$label / $guard", MatchDecision.None, generic(guarded))
+            }
+            val vip = node(2, text = "开通会员", bounds = UiRect(560, 108, 740, 175))
+            assertEquals(label, MatchDecision.None, generic(listOf(evidence, skip, vip)))
+            assertEquals(label, MatchDecision.None, generic(listOf(evidence, skip.copy(isClickable = false))))
+            val dialog = listOf(evidence, node(1, text = "是否允许打开"), node(2, text = "取消"))
+            assertEquals(label, MatchDecision.None, generic(dialog))
+            assertFalse(label, matcher.hasLaunchAdEvidence(listOf(evidence.copy(isVisibleToUser = false))))
+        }
+        assertFalse(matcher.hasLaunchAdEvidence(listOf(node(0, text = "翻转手机设置"))))
+    }
+
     @Test fun genericSplashFindsIndependentButtonsForTwoBrowserShapesAndUnlistedPackages() {
         for (pkg in listOf("device.browser", "qq.browser", "unlisted.example")) {
             for (shape in listOf(pinkShape(), qqShape(), pinkShape().take(2) + node(2,
