@@ -66,18 +66,23 @@ class OcrFallbackEngineTest {
     )
 
     @Test
-    fun standaloneSplashLabelsAreEvidenceOnlyAndNeedAnIndependentButton() {
+    fun standaloneAndEmbeddedAdEvidenceOnlyUnlockAnIndependentSkipButton() {
         val button = OcrTextBlock(1, "跳过", OcrRect(880, 110, 1010, 170))
         for (label in listOf("翻转手机", "互动广告", "已Wi-Fi预加载", "已wi-fi预加载", "已WiFi预加载", "已wifi预加载")) {
-            val cue = OcrTextBlock(2, label, OcrRect(48, 108, 372, 170))
-            assertTrue(label, engine.hasStrongAdDisclosure(listOf(cue)))
-            assertTrue(label, engine.evaluate(context(listOf(cue))) is OcrMatchDecision.NoAction)
-            val screen = context(listOf(button, cue), mapOf(1 to strongShape()))
-            val result = engine.diagnose(screen)
-            assertEquals(label, setOf(cue.id), result.matchedAdEvidenceBlockIds)
-            assertEquals(label, button.id, (result.decision as OcrMatchDecision.TapTarget).matchedBlockId)
-            val excluded = cue.copy(text = "免广告" + label)
-            assertTrue(label, engine.evaluate(screen.copy(textBlocks = listOf(button, excluded))) is OcrMatchDecision.NoAction)
+            val cues = listOf(
+                OcrTextBlock(2, label, OcrRect(48, 108, 372, 170)),
+                OcrTextBlock(2, "本期特别呈现｜${label}，更多惊喜等你探索", OcrRect(60, 550, 1020, 610))
+            )
+            for (cue in cues) {
+                assertTrue(cue.text, engine.hasStrongAdDisclosure(listOf(cue)))
+                assertTrue(cue.text, engine.evaluate(context(listOf(cue))) is OcrMatchDecision.NoAction)
+                val screen = context(listOf(button, cue), mapOf(1 to strongShape()))
+                val result = engine.diagnose(screen)
+                assertEquals(cue.text, setOf(cue.id), result.matchedAdEvidenceBlockIds)
+                assertEquals(cue.text, button.id, (result.decision as OcrMatchDecision.TapTarget).matchedBlockId)
+                val excluded = cue.copy(text = "免广告" + cue.text)
+                assertTrue(cue.text, engine.evaluate(screen.copy(textBlocks = listOf(button, excluded))) is OcrMatchDecision.NoAction)
+            }
         }
     }
 

@@ -2251,15 +2251,14 @@ class OcrSkipDecisionEngine {
                 }
             }
 
-            // An exact flip prompt may appear above the fold. Keep other standalone gestures in the lower half.
+            // Flip prompts can be embedded in longer copy anywhere on the splash screen.
             if (!hasMotionAdPrompt) {
                 val hasStandaloneMotion = motionBlocks.any { item ->
-                    if (item.compact == "翻转手机") return@any true
+                    if (item.compact.contains("关闭") || item.compact.contains("设置")) return@any false
+                    if (item.compact.contains("翻转手机")) return@any true
                     (SWIPE_UP_OCR_REGEX.containsMatchIn(item.compact) ||
                         LOWER_HALF_STANDALONE_MOTION_CUES.any { cue -> item.compact.contains(cue) }) &&
                         item.compact.length <= 16 &&
-                        !item.compact.contains("关闭") &&
-                        !item.compact.contains("设置") &&
                         item.block.bounds.top >= screenHeight * SWIPE_UP_DISCLOSURE_MIN_TOP_RATIO
                 }
                 if (hasStandaloneMotion &&
@@ -3124,7 +3123,6 @@ class OcrSkipDecisionEngine {
             "上滑进入",
             "上滑打开",
             "上滑解锁",
-            "翻转手机",
             "摇动手机",
             "摇一摇",
             "扭动手机",
