@@ -1265,17 +1265,22 @@ class QingPingAccessibilityService : AccessibilityService() {
     }
 
     private fun blocksOcr(pkg: String, tree: SnapshotResult, matcher: SkipRuleMatcher, w: Int, h: Int): Boolean {
-        val veto = when {
+        val sensitive = when {
             tree.hasPasswordOrFocusedInput -> "sensitive_input"
             matcher.hasProtectedAccessibilitySignal(tree.nodes) -> "protected_node"
-            matcher.isSplashTemplateSafetyVetoed(pkg, tree.nodes, w, h) -> "unsafe_template"
-            tree.hasPasswordOrEditable -> {
-                pauseOcr(pkg, "editable_present")
-                return true
-            }
+            else -> null
+        }
+        if (sensitive != null) {
+            ocrCoordinator?.onLayer1SafetyVeto(sensitive)
+            return true
+        }
+        val conflict = matcher.splashTemplateConflict(pkg, tree.nodes, w, h)
+        when {
+            conflict != null && !conflict.recheck -> ocrCoordinator?.onLayer1SafetyVeto(conflict.reason)
+            conflict != null -> pauseOcr(pkg, conflict.reason)
+            tree.hasPasswordOrEditable -> pauseOcr(pkg, "editable_present")
             else -> return false
         }
-        ocrCoordinator?.onLayer1SafetyVeto(veto)
         return true
     }
 

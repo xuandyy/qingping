@@ -734,6 +734,30 @@ class QingPingEngineTest {
     }
 
     @Test
+    fun tencentTravelAdRequiresClearLayoutBeforeResumingOcr() {
+        val matcher = SkipRuleMatcher(testConfig())
+        val pkg = "com.tencent.qqlive"
+        val base = listOf(
+            node(0, "互动广告美团", bounds = UiRect(555, 140, 709, 171), clickable = false),
+            node(1, "翻转手机", bounds = UiRect(345, 1625, 525, 1670), clickable = false),
+            node(2, "跳过", bounds = UiRect(723, 115, 843, 194), clickable = false)
+        )
+        fun conflict(nodes: List<UiNodeSnapshot>) = matcher.splashTemplateConflict(pkg, nodes, 873, 1920)
+        val overlay = node(3, bounds = UiRect(0, 0, 873, 1920))
+        assertTrue(matcher.isSplashTemplateSafetyVetoed(pkg, base + overlay, 873, 1920))
+        assertEquals(SplashConflict.OVERLAP, conflict(base + overlay))
+        assertTrue(conflict(base + overlay)!!.recheck)
+        assertEquals(null, conflict(base))
+        assertFalse(conflict(base + overlay.copy(text = "立即下载"))!!.recheck)
+        assertFalse(conflict(base + overlay.copy(text = "确认支付"))!!.recheck)
+        assertFalse(conflict(base + node(3, "跳过", bounds = UiRect(30, 120, 130, 180)))!!.recheck)
+        val nested = base.take(2) + base[2].copy(isClickable = true) +
+            node(3, parentIndex = 2, bounds = UiRect(748, 140, 815, 170))
+        assertEquals(SplashConflict.NESTED, conflict(nested))
+        assertFalse(conflict(nested + node(4, "VIP", bounds = UiRect(755, 140, 811, 170), parentIndex = 2))!!.recheck)
+    }
+
+    @Test
     fun realShot3BaiduNetdiskPromoWithoutBadgeOrCtaMatchesAndVetoesUnsafeContexts() {
         val matcher = SkipRuleMatcher(testConfig())
         val baseNodes = listOf(

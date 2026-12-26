@@ -227,12 +227,16 @@ class SkipRuleMatcher(private val rules: SkipRuleConfig) {
         nodes: List<UiNodeSnapshot>,
         screenWidth: Int,
         screenHeight: Int
-    ): Boolean {
-        if (nodes.isEmpty()) return false
+    ): Boolean = splashTemplateConflict(packageName, nodes, screenWidth, screenHeight) != null
+
+    internal fun splashTemplateConflict(
+        packageName: String, nodes: List<UiNodeSnapshot>, screenWidth: Int, screenHeight: Int
+    ): SplashConflict? {
+        if (nodes.isEmpty()) return null
         if (packageName == "com.youdao.dict" && hasUnsafeYoudaoVipLayout(nodes, screenWidth, screenHeight)) {
-            return true
+            return SplashConflict.COMMERCIAL
         }
-        return SplashAdDisclosure.hasUnsafeTemplateConflict(nodes, screenWidth, screenHeight)
+        return SplashAdDisclosure.conflict(nodes, screenWidth, screenHeight)
     }
 
     fun findMatch(

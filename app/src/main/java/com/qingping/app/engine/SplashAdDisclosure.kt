@@ -2,6 +2,15 @@ package com.qingping.app.engine
 
 import com.qingping.app.model.BlockType
 
+// Every conflict forbids a tap. Only geometry can be re-evaluated after a layout change.
+internal enum class SplashConflict(val reason: String, val recheck: Boolean = false) {
+    PROTECTED("template_protected"),
+    COMMERCIAL("template_commercial"),
+    MULTIPLE("template_multiple_skips"),
+    OVERLAP("template_clickable_overlap", recheck = true),
+    NESTED("template_nested_clickable", recheck = true)
+}
+
 /** A disclosure/gesture ad template can authorize skipping, never BACK or cancelling other dialogs. */
 internal object SplashAdDisclosure {
     private const val COUNTDOWN_NUM = """(?:1[0-2]|0?[0-9])"""
@@ -312,33 +321,25 @@ internal object SplashAdDisclosure {
         )
     }
 
-    /**
-     * Returns true ONLY on genuine high-risk conflicts:
-     * 1) a protected action node is visible;
-     * 2) a skip anchor or its target subtree contains commercial/VIP/danger words;
-     * 3) a skip target/anchor overlaps another clickable non-ancestor control;
-     * 4) multiple non-overlapping skip anchors create ambiguity.
-     *
-     * Returns false when Layer 1 merely cannot perform a semantic click (e.g. non-clickable
-     * self-drawn Canvas/View exposing text only, or zero Layer-1 anchors), allowing Layer 2 OCR.
-     */
-    fun hasUnsafeTemplateConflict(nodes: List<UiNodeSnapshot>, screenWidth: Int, screenHeight: Int): Boolean {
-        if (hasProtectedAction(nodes)) return true
-        val edges = findDisclosedEdges(nodes, screenWidth, screenHeight) ?: return false
+    /** A missing or non-clickable anchor alone is not a conflict. */
+    fun conflict(nodes: List<UiNodeSnapshot>, screenWidth: Int, screenHeight: Int): SplashConflict? {
+        if (hasProtectedAction(nodes)) return SplashConflict.PROTECTED
+        val edges = findDisclosedEdges(nodes, screenWidth, screenHeight) ?: return null
 
         // Merged skip + commercial/VIP node in compact corner (e.g. "跳过 3 VIP去广告")
         val hasCommercialSkipNode = edges.any { n ->
             n.isEnabled && compact(n.bounds, screenWidth, screenHeight) &&
                 labels(n).any { hasSkipCue(it) && hasCommercialOrDangerWord(it) }
         }
-        if (hasCommercialSkipNode) return true
+        if (hasCommercialSkipNode) return SplashConflict.COMMERCIAL
 
         val anchors = findAnchors(edges, screenWidth, screenHeight)
-        if (anchors.isEmpty()) return false
+        if (anchors.isEmpty()) return null
+        var layoutConflict: SplashConflict? = null
 
         val resolvedRegions = ArrayList<Pair<Int?, UiRect>>(anchors.size)
         for (anchor in anchors) {
-            if (labels(anchor).any(::hasCommercialOrDangerWord)) return true
+            if (labels(anchor).any(::hasCommercialOrDangerWord)) return SplashConflict.COMMERCIAL
 
             val clickable = resolveClickableTarget(nodes, anchor)
             val usableTarget = clickable?.takeIf {
@@ -347,30 +348,22 @@ internal object SplashAdDisclosure {
                     anchor.bounds.inside(it.bounds)
             }
 
+            val region = usableTarget ?: anchor
             if (usableTarget != null) {
-                val pieces = nodes.filter { it.isVisibleToUser && belongs(nodes, it.index, usableTarget.index) }
-                if (pieces.flatMap(::labels).any(::hasCommercialOrDangerWord)) return true
-                if (pieces.any { it.index != usableTarget.index && it.isClickable }) return true
-                val hasOverlappingClickable = nodes.any { n ->
-                    n.isVisibleToUser && n.isEnabled && n.isClickable &&
-                        n.index != usableTarget.index &&
-                        n.bounds.overlaps(usableTarget.bounds) &&
-                        !belongs(nodes, usableTarget.index, n.index)
-                }
-                if (hasOverlappingClickable) return true
-                resolvedRegions.add(usableTarget.index to usableTarget.bounds)
-            } else {
-                // Non-clickable / self-drawn skip node: only veto if it overlaps another clickable non-ancestor control
-                val hasOverlappingClickable = nodes.any { n ->
-                    n.isVisibleToUser && n.isEnabled && n.isClickable &&
-                        n.index != anchor.index &&
-                        n.bounds.overlaps(anchor.bounds) &&
-                        !belongs(nodes, anchor.index, n.index) &&
-                        !belongs(nodes, n.index, anchor.index)
-                }
-                if (hasOverlappingClickable) return true
-                resolvedRegions.add(null to anchor.bounds)
+                val pieces = nodes.filter { it.isVisibleToUser && belongs(nodes, it.index, region.index) }
+                if (pieces.any { labels(it).any(::hasCommercialOrDangerWord) }) return SplashConflict.COMMERCIAL
+                if (pieces.any { it.index != region.index && it.isClickable }) layoutConflict = SplashConflict.NESTED
             }
+            // Do not return on the first overlap. A later anchor can still expose a hard veto.
+            for (other in nodes) {
+                if (!other.isVisibleToUser || !other.isEnabled || !other.isClickable ||
+                    !other.bounds.overlaps(region.bounds) ||
+                    belongs(nodes, region.index, other.index) || belongs(nodes, other.index, region.index)
+                ) continue
+                if (labels(other).any(::hasCommercialOrDangerWord)) return SplashConflict.COMMERCIAL
+                layoutConflict = SplashConflict.OVERLAP
+            }
+            resolvedRegions.add(usableTarget?.index to region.bounds)
         }
 
         // Multiple disjoint skip anchors create ambiguity -> veto OCR
@@ -379,10 +372,10 @@ internal object SplashAdDisclosure {
                 val (idxA, rectA) = resolvedRegions[i]
                 val (idxB, rectB) = resolvedRegions[j]
                 if (idxA != null && idxA == idxB) continue
-                if (!rectA.overlaps(rectB)) return true
+                if (!rectA.overlaps(rectB)) return SplashConflict.MULTIPLE
             }
         }
 
-        return false
+        return layoutConflict
     }
 }
