@@ -59,6 +59,14 @@ class OcrSkipDecisionEngine {
     internal fun mayContainSkip(text: String): Boolean =
         hasExplicitSkipWord(normalizeText(text).replace(" ", ""))
 
+    internal fun hasUnseparatedSkip(block: OcrTextBlock): Boolean {
+        val normalized = normalizeText(block.text)
+        val compact = normalized.replace(" ", "")
+        return hasExplicitSkipWord(compact) && classifyCandidate(normalized, compact) == null &&
+            (hasStrongAdDisclosure(listOf(block)) || containsExcludedPhrase(compact) ||
+                normalized.endsWith(" 跳过") || normalized.startsWith("跳过 "))
+    }
+
     /** Keep the full line for safety checks. Emit either that line or two disjoint controls. */
     internal fun groupSplashLine(line: OcrTextBlock, elements: List<OcrTextBlock>): List<OcrTextBlock> {
         val original = listOf(line)
@@ -207,7 +215,7 @@ class OcrSkipDecisionEngine {
         } else {
             collectMatchedAdEvidenceBlockIds(
                 normalizedBlocks = normalizedBlocks,
-                excludedBlockIds = emptySet(),
+                excludedBlockIds = candidateBlockIds,
                 screenWidth = context.screenWidth,
                 screenHeight = context.screenHeight,
                 customEvidenceKeywordsLower = customEvidenceLower
@@ -441,7 +449,9 @@ class OcrSkipDecisionEngine {
 
         // 5. Compute ad evidence (excluding the candidate's own constituent blocks)
         val hasNormalAppNav = hasNormalAppNavigationUi(normalizedBlocks, context.screenWidth, context.screenHeight)
-        val hasOnboardingUi = hasOnboardingOrConsentUi(normalizedBlocks)
+        if (hasOnboardingOrConsentUi(normalizedBlocks)) {
+            return OcrMatchDecision.NoAction("onboarding_or_consent_ui_detected")
+        }
         val isTopCenterOnly = !isInTopLeftOrRightZone(candidate.bounds, context.screenWidth, context.screenHeight) &&
             !isInBottomRightZone(candidate.bounds, context.screenWidth, context.screenHeight) &&
             isInTopCenterSplashZone(candidate.bounds, context.screenWidth, context.screenHeight)
@@ -490,7 +500,6 @@ class OcrSkipDecisionEngine {
             COUNTDOWN_VALID_SECONDS_REGEX.containsMatchIn(candidate.normalizedText) &&
             isInSelfPromoCountdownCorner(candidate.bounds, context.screenWidth, context.screenHeight) &&
             !hasNormalAppNav &&
-            !hasOnboardingUi &&
             hasBottomPromoCta
         val hasDedicatedSplashCountdown = candidate.kind == CandidateKind.SKIP_WITH_COUNTDOWN &&
             hasStrongShape &&
@@ -498,14 +507,12 @@ class OcrSkipDecisionEngine {
             COUNTDOWN_VALID_SECONDS_REGEX.containsMatchIn(candidate.normalizedText) &&
             isInSelfPromoCountdownCorner(candidate.bounds, context.screenWidth, context.screenHeight) &&
             !hasNormalAppNav &&
-            !hasOnboardingUi &&
             isDedicatedSplash
         val hasDedicatedSplashPlainPromoCta = candidate.kind == CandidateKind.PLAIN_SKIP &&
             hasStrongShape &&
             hasExplicitSkipWord(candidate.normalizedText) &&
             isInStrictBlendedTopCorner(candidate.bounds, context.screenWidth, context.screenHeight) &&
             !hasNormalAppNav &&
-            !hasOnboardingUi &&
             isDedicatedSplash &&
             hasBottomPromoCta
 
@@ -523,7 +530,6 @@ class OcrSkipDecisionEngine {
             COUNTDOWN_VALID_SECONDS_REGEX.containsMatchIn(candidate.normalizedText) &&
             inStrictTopCornerCountdownZone &&
             !hasNormalAppNav &&
-            !hasOnboardingUi &&
             (hasStrongShape ||
                 hasAdEvidence ||
                 hasBottomPromoCta ||
@@ -587,7 +593,6 @@ class OcrSkipDecisionEngine {
                     val allowedDarkPill = (inStrictTopCorner || inStrictBottomRightCorner || isTopCenterOnly) &&
                         hasRelaxedDarkPillEvidence &&
                         !hasNormalAppNav &&
-                        !hasOnboardingUi &&
                         hasExplicitSkipWord(candidate.normalizedText)
                     if (!allowedDarkPill) {
                         return OcrMatchDecision.NoAction("missing_button_shape")
@@ -651,7 +656,6 @@ class OcrSkipDecisionEngine {
                                 isIsolatedCorner)
                     val allowedBlendedPlainSkip = (inStrictTopCorner || isTopCenterOnly) &&
                         !hasNormalAppNav &&
-                        !hasOnboardingUi &&
                         hasExplicitSkipWord(candidate.normalizedText) &&
                         (hasMultiSignalSplashContext ||
                             hasExplicitBadgeWithVisualOrSecondaryEvidence ||
@@ -680,7 +684,7 @@ class OcrSkipDecisionEngine {
                     if (!isSplashCircleSize) {
                         return OcrMatchDecision.NoAction("bare_digit_circle_size_invalid")
                     }
-                    if (hasNormalAppNav || hasOnboardingUi) {
+                    if (hasNormalAppNav) {
                         return OcrMatchDecision.NoAction("bare_digit_normal_app_ui_detected")
                     }
                     val hasProgressRingWithPromoCta = shape.hasProgressRing &&
@@ -960,6 +964,7 @@ class OcrSkipDecisionEngine {
             val matched = skipEntries.firstOrNull { (kwLower, hint) ->
                 kwLower == coreLower && isInCustomRegion(bounds, screenWidth, screenHeight, hint)
             } ?: continue
+            if (hasUnseparatedSkip(item.block)) continue
             val matchedRegion = matched.second
 
             var finalBounds = bounds
@@ -1106,13 +1111,17 @@ class OcrSkipDecisionEngine {
         customEvidenceKeywordsLower: Set<String>
     ): Set<Int> {
         if (customEvidenceKeywordsLower.isEmpty()) return emptySet()
+        // A crop may recognize only part of the same button under another ID.
+        val targets = normalizedBlocks.filter { it.block.id in excludedBlockIds }
         val matched = LinkedHashSet<Int>()
         for (item in normalizedBlocks) {
             if (item.block.id in excludedBlockIds) continue
             if (!item.block.bounds.isValid || !isInsideScreen(item.block.bounds, screenWidth, screenHeight)) continue
             if (isAntiAdPhrase(item.compact)) continue
             val compactLower = item.compact.lowercase(Locale.ROOT)
-            if (customEvidenceKeywordsLower.any { compactLower.contains(it) }) {
+            if (customEvidenceKeywordsLower.any { compactLower.contains(it) } &&
+                targets.none { it.block.bounds.intersects(item.block.bounds) }
+            ) {
                 matched.add(item.block.id)
             }
         }

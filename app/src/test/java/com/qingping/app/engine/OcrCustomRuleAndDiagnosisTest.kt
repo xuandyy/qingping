@@ -55,6 +55,39 @@ class OcrCustomRuleAndDiagnosisTest {
         }
     }
 
+    @Test fun selectedEvidenceCannotComeFromTheButtonOrItsOverlappingOcrCopy() {
+        val pkg = "com.example.custom"
+        val rule = CustomOcrRule(pkg, skipKeywords = listOf("直接进入"), adEvidenceKeywords = listOf("直接"))
+        val button = OcrTextBlock(1, "直接进入", OcrRect(820, 110, 1020, 180))
+        val partial = OcrTextBlock(2, "直接", OcrRect(820, 110, 920, 180))
+        for (blocks in listOf(listOf(button), listOf(button, partial))) {
+            val screen = OcrScreenContext(pkg, null, 1080, 2400, blocks, customOcrRules = listOf(rule))
+            val diagnosis = engine.diagnose(screen)
+            assertEquals(OcrMatchDecision.NoAction("missing_ad_evidence"), diagnosis.decision)
+            assertFalse(diagnosis.hasAdEvidence)
+        }
+        for (word in listOf("独", "名".repeat(17), "跳过", "登录")) {
+            assertFalse(OcrCustomRuleValidator.validateAdEvidenceKeyword(word).valid)
+        }
+    }
+
+    @Test fun customPhrasesCannotTurnAnOnboardingButtonOrMergedLineIntoATarget() {
+        val pkg = "com.example.custom"
+        val rule = CustomOcrRule(pkg, skipKeywords = listOf("互动广告 跳过"), adEvidenceKeywords = listOf("独家冠名"))
+        val button = OcrTextBlock(1, "跳过", OcrRect(860, 110, 990, 180))
+        val line = OcrTextBlock(2, "今日节目由星空独家冠名呈现", OcrRect(100, 800, 920, 875))
+        val shape = ButtonShapeEvidence(ButtonShapeKind.PILL, true, 2f, 0.8f, 0.8f)
+        val screen = OcrScreenContext(pkg, null, 1080, 2400, listOf(button, line),
+            shapeByBlockId = mapOf(1 to shape), customOcrRules = listOf(rule))
+        assertTrue(engine.evaluate(screen) is OcrMatchDecision.TapTarget)
+        val merged = button.copy(text = "互动广告 跳过", bounds = OcrRect(720, 110, 990, 180))
+        assertTrue(engine.evaluate(screen.copy(textBlocks = listOf(merged, line))) is OcrMatchDecision.NoAction)
+        for (guard in listOf("新手引导", "用户协议", "确认支付", "账号登录")) {
+            val guarded = screen.copy(textBlocks = screen.textBlocks + OcrTextBlock(3, guard, OcrRect(280, 330, 750, 410)))
+            assertTrue(guard, engine.evaluate(guarded) is OcrMatchDecision.NoAction)
+        }
+    }
+
     @Test fun emptyOrLossyExportIsRefused() {
         assertThrows(IllegalArgumentException::class.java) {
             ExternalRuleJsonCodec.exportV2PackJson("test", "1", emptyList(), emptyList())

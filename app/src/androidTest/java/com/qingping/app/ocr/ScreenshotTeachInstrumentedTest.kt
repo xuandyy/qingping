@@ -9,6 +9,9 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.qingping.app.data.RuleGovernanceStore
+import com.qingping.app.engine.ocr.OcrRect
+import com.qingping.app.engine.rules.mergeOcrRule
 import com.qingping.app.engine.ocr.OcrMatchDecision
 import com.qingping.app.engine.ocr.OcrTextBlock
 import com.qingping.app.engine.rules.CustomOcrRule
@@ -25,6 +28,36 @@ import java.util.Locale
 
 @RunWith(AndroidJUnit4::class)
 class ScreenshotTeachInstrumentedTest {
+
+    @Test fun onlyTheSelectedPhraseUnlocksTheOriginalButtonAfterReload() = runBlocking {
+        val pkg = "com.example.demo"
+        val bitmap = Bitmap.createBitmap(1080, 2400, Bitmap.Config.ARGB_8888)
+        val button = OcrTextBlock(1, "直接进入", OcrRect(820, 110, 1020, 180))
+        val copy = OcrTextBlock(2, "本期特别节目由星空旅行计划独家冠名呈现", OcrRect(80, 900, 1000, 975))
+        val blocks = listOf(button, copy)
+        val existing = CustomOcrRule(pkg, skipKeywords = listOf(button.text), regionHint = OcrRegionHint.TOP_RIGHT)
+        val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "teach").toFile()
+        try {
+            suspend fun trial(rule: CustomOcrRule, input: List<OcrTextBlock> = blocks) =
+                ScreenshotTeachAnalyzer.dryRunWithCandidateRule(bitmap, input, pkg, emptyList(), rule).decision
+            val missing = OcrMatchDecision.NoAction("missing_ad_evidence")
+            assertEquals(missing, trial(existing))
+            val selected = copy.text.substringAfter("计划").substringBefore("呈现")
+            val merged = mergeOcrRule(existing, CustomOcrRule(pkg, adEvidenceKeywords = listOf(selected)))
+            val tap = trial(merged) as OcrMatchDecision.TapTarget
+            assertTrue(button.bounds.containsPoint(tap.tapX, tap.tapY))
+            assertEquals(missing, trial(merged, listOf(button, copy.copy(text = "免广告" + copy.text))))
+            assertTrue(RuleGovernanceStore(dir).saveLocalCustomOcrRules(listOf(merged)))
+            val reloaded = RuleGovernanceStore(dir).loadLocalCustomOcrRules().single()
+            assertEquals(listOf("独家冠名"), reloaded.adEvidenceKeywords)
+            assertEquals(existing.regionHint, reloaded.regionHint)
+            assertEquals(tap, trial(reloaded))
+        } finally {
+            bitmap.recycle()
+            dir.deleteRecursively()
+        }
+    }
 
     @Test fun realUriBoundsProbeReturnsScaledRenderableImages() = runBlocking {
         val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext

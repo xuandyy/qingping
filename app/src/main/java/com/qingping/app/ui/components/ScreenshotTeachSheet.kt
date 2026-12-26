@@ -9,6 +9,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -33,11 +34,13 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -71,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import com.qingping.app.data.InstalledAppResolver
 import com.qingping.app.engine.ocr.OcrDiagnosis
 import com.qingping.app.engine.ocr.OcrMatchDecision
+import com.qingping.app.engine.ocr.OcrSkipDecisionEngine
 import com.qingping.app.engine.ocr.OcrTextBlock
 import com.qingping.app.engine.rules.CustomOcrRule
 import com.qingping.app.engine.rules.CustomOcrRuleOrigin
@@ -152,6 +156,11 @@ fun ScreenshotTeachSheet(
     var selectedSkipKeyword by remember { mutableStateOf<String?>(null) }
     var inferredRegionHint by remember { mutableStateOf(OcrRegionHint.ANY_TOP) }
     val selectedEvidenceByBlockId = remember { mutableStateMapOf<Int, String>() }
+
+    var pendingEvidence by remember(screenshotBitmap, selectedApp?.packageName) {
+        mutableStateOf<OcrTextBlock?>(null)
+    }
+    val decisionEngine = remember { OcrSkipDecisionEngine() }
 
     var wordGuardrailError by remember { mutableStateOf<String?>(null) }
     var dryRunDiagnosis by remember { mutableStateOf<OcrDiagnosis?>(null) }
@@ -248,14 +257,30 @@ fun ScreenshotTeachSheet(
         }
     }
 
-    fun handleSelectBlock(block: OcrTextBlock) {
+    fun selectEvidence(block: OcrTextBlock, phrase: String) {
+        invalidateTrial()
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        selectedEvidenceByBlockId[block.id] = phrase
+        pendingEvidence = null
+    }
+
+    fun handleSelectBlock(block: OcrTextBlock, pickPhrase: Boolean) {
         val currentAnalysis = analysis ?: return
         wordGuardrailError = null
-        invalidateTrial()
-
         when (tapMode) {
             TeachTapMode.SKIP -> {
+                if (decisionEngine.hasUnseparatedSkip(block)) {
+                    wordGuardrailError = "没能单独识别跳过按钮，无法确定点击位置。请点选独立的按钮文字或换张截图。"
+                    return
+                }
+                if (block.id in currentAnalysis.initialDiagnosis.matchedAdEvidenceBlockIds &&
+                    block.id !in currentAnalysis.initialDiagnosis.candidateBlockIds
+                ) {
+                    wordGuardrailError = "这是广告文案。请点选独立的跳过按钮，或切换到「点选广告词」。"
+                    return
+                }
                 if (selectedSkipBlockId == block.id) {
+                    invalidateTrial()
                     selectedSkipBlockId = null
                     selectedSkipKeyword = null
                     inferredRegionHint = OcrRegionHint.ANY_TOP
@@ -276,6 +301,7 @@ fun ScreenshotTeachSheet(
                     return
                 }
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                invalidateTrial()
                 selectedEvidenceByBlockId.remove(block.id)
                 selectedSkipBlockId = block.id
                 selectedSkipKeyword = finalResult.normalized
@@ -287,25 +313,32 @@ fun ScreenshotTeachSheet(
             }
 
             TeachTapMode.AD_EVIDENCE -> {
-                if (selectedEvidenceByBlockId.containsKey(block.id)) {
+                if (block.id == selectedSkipBlockId || block.id in currentAnalysis.initialDiagnosis.candidateBlockIds) {
+                    wordGuardrailError = "按钮不能为自己提供广告证据，请点选其他文案。"
+                    return
+                }
+                if (pickPhrase || block.text.length > OcrCustomRuleValidator.MAX_EVIDENCE_KEYWORD_LENGTH) {
+                    pendingEvidence = block
+                    return
+                }
+                if (selectedEvidenceByBlockId.remove(block.id) != null) {
+                    invalidateTrial()
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    selectedEvidenceByBlockId.remove(block.id)
                     return
                 }
                 val validation = OcrCustomRuleValidator.validateAdEvidenceKeyword(block.text)
-                if (!validation.valid) {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    wordGuardrailError = validation.errorReason ?: "该词条不适合作为广告证据词"
-                    return
-                }
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                if (selectedSkipBlockId == block.id) {
-                    selectedSkipBlockId = null
-                    selectedSkipKeyword = null
-                }
-                selectedEvidenceByBlockId[block.id] = validation.normalized
+                if (validation.valid) selectEvidence(block, validation.normalized)
+                else wordGuardrailError = validation.errorReason
             }
         }
+    }
+
+    pendingEvidence?.let { block ->
+        EvidencePhraseDialog(
+            text = block.text,
+            onDismiss = { pendingEvidence = null },
+            onConfirm = { selectEvidence(block, it) }
+        )
     }
 
     fun triggerDryRun() {
@@ -504,9 +537,11 @@ fun ScreenshotTeachSheet(
                             } else {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 appValidationError = null
+                                if (selectedApp != null && selectedApp?.packageName != app.packageName) {
+                                    clearSelectionsAndDryRun()
+                                }
                                 selectedApp = app
                                 showAppPicker = false
-                                invalidateTrial()
                             }
                         }
                     )
@@ -586,6 +621,7 @@ fun ScreenshotTeachSheet(
                     selectedSkipBlockId = selectedSkipBlockId,
                     selectedEvidenceBlockIds = selectedEvidenceByBlockId.keys,
                     dryRunTapTarget = dryRunDiagnosis?.decision as? OcrMatchDecision.TapTarget,
+                    allowPhraseSelection = tapMode == TeachTapMode.AD_EVIDENCE,
                     onBlockTapped = ::handleSelectBlock
                 )
 
@@ -593,7 +629,9 @@ fun ScreenshotTeachSheet(
                 if (currentAnalysis.selectableBlocks.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(
-                            text = "已识别到 ${currentAnalysis.selectableBlocks.size} 处文字（可直接点图，或点下方文字快速选中）",
+                            text = if (tapMode == TeachTapMode.AD_EVIDENCE) {
+                                "点图或标签选广告词。长句可截选，短句长按截选。"
+                            } else "已识别到 ${currentAnalysis.selectableBlocks.size} 处文字，可点图或标签选中",
                             color = colors.inkSecondary,
                             fontSize = 11.5.sp
                         )
@@ -629,7 +667,12 @@ fun ScreenshotTeachSheet(
                                         .clip(RoundedCornerShape(7.dp))
                                         .background(chipBg)
                                         .border(1.dp, chipBorder, RoundedCornerShape(7.dp))
-                                        .clickable { handleSelectBlock(block) }
+                                        .combinedClickable(
+                                            onLongClick = if (tapMode == TeachTapMode.AD_EVIDENCE) {
+                                                { handleSelectBlock(block, true) }
+                                            } else null,
+                                            onClick = { handleSelectBlock(block, false) }
+                                        )
                                         .padding(horizontal = 9.dp, vertical = 5.dp)
                                 ) {
                                     Text(
@@ -784,6 +827,69 @@ fun ScreenshotTeachSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EvidencePhraseDialog(text: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+    val colors = LocalQingPingColors.current
+    // Both endpoints index the original line. A third tap begins a fresh selection.
+    val offsets = remember(text) { text.indices.filterNot { text[it].isLowSurrogate() } + text.length }
+    var start by remember(text) { mutableStateOf<Int?>(null) }
+    var end by remember(text) { mutableStateOf<Int?>(null) }
+    val first = start ?: -1
+    val last = end ?: first
+    val range = minOf(first, last)..maxOf(first, last)
+    val phrase = if (first < 0) "" else text.substring(offsets[range.first], offsets[range.last + 1])
+    val checked = OcrCustomRuleValidator.validateAdEvidenceKeyword(phrase)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface,
+        title = { Text("截取广告词", color = colors.inkPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("依次点首字和尾字，选取 2–16 个字符。再点可重选。", color = colors.inkSecondary)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    for (i in 0 until offsets.lastIndex) {
+                        Box(
+                            modifier = Modifier.size(36.dp).clip(RoundedCornerShape(6.dp))
+                                .background(if (i in range) colors.cobalt else colors.subtleBlock)
+                                .clickable {
+                                    if (start == null || end != null) {
+                                        start = i
+                                        end = null
+                                    } else end = i
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val char = text.substring(offsets[i], offsets[i + 1])
+                            Text(char.ifBlank { "␣" }, color = if (i in range) colors.cobaltOnAccent else colors.inkPrimary)
+                        }
+                    }
+                }
+                Text(
+                    when {
+                        start == null -> "仅作为广告证据，不会点击这段文字。"
+                        end == null -> "已选「$phrase」，请点尾字"
+                        checked.valid -> "广告词「${checked.normalized}」"
+                        else -> checked.errorReason.orEmpty()
+                    },
+                    color = colors.inkPrimary
+                )
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = {
+            TextButton(enabled = end != null && checked.valid, onClick = { onConfirm(checked.normalized) }) {
+                Text("选用")
+            }
+        }
+    )
+}
+
 @Composable
 private fun DiagnosisSummaryBanner(
     diagnosis: OcrDiagnosis,
@@ -861,7 +967,8 @@ private fun InteractiveScreenshotCanvas(
     selectedSkipBlockId: Int?,
     selectedEvidenceBlockIds: Set<Int>,
     dryRunTapTarget: OcrMatchDecision.TapTarget?,
-    onBlockTapped: (OcrTextBlock) -> Unit
+    allowPhraseSelection: Boolean,
+    onBlockTapped: (OcrTextBlock, Boolean) -> Unit
 ) {
     val colors = LocalQingPingColors.current
     val density = LocalDensity.current
@@ -890,8 +997,8 @@ private fun InteractiveScreenshotCanvas(
             modifier = Modifier
                 .width(drawWDp)
                 .height(drawHDp)
-                .pointerInput(textBlocks, safeW, safeH, drawW, drawH, onBlockTapped) {
-                    detectTapGestures { tapOffset ->
+                .pointerInput(textBlocks, safeW, safeH, drawW, drawH, allowPhraseSelection, onBlockTapped) {
+                    fun select(tapOffset: Offset, pickPhrase: Boolean) {
                         val bmpX = (tapOffset.x / drawW) * safeW
                         val bmpY = (tapOffset.y / drawH) * safeH
                         val hit = findTappedBlock(
@@ -901,9 +1008,13 @@ private fun InteractiveScreenshotCanvas(
                             imageWidth = safeW
                         )
                         if (hit != null) {
-                            onBlockTapped(hit)
+                            onBlockTapped(hit, pickPhrase)
                         }
                     }
+                    detectTapGestures(
+                        onLongPress = if (allowPhraseSelection) { offset -> select(offset, true) } else null,
+                        onTap = { select(it, false) }
+                    )
                 }
         ) {
             Image(
