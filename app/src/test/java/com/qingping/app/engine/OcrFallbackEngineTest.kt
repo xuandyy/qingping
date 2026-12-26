@@ -66,6 +66,61 @@ class OcrFallbackEngineTest {
     )
 
     @Test
+    fun mergedDisclosureAndSkipUseOnlyTheButtonElementForTapping() {
+        val ad = OcrTextBlock(1, "互动广告1已Wi-Fi预加載", OcrRect(342, 104, 540, 127))
+        val button = OcrTextBlock(2, "跳过", OcrRect(577, 104, 623, 127))
+        val line = OcrTextBlock(1, "${ad.text} 跳过", ad.bounds.union(button.bounds))
+        val blocks = engine.groupSplashLine(line, listOf(ad, button))
+        assertEquals(listOf(ad, button), blocks)
+        val duplicate = button.copy(id = 3, bounds = OcrRect(578, 105, 623, 127))
+        val screen = context(blocks + duplicate, mapOf(2 to strongShape()), width = 665, height = 1440)
+        val result = engine.diagnose(screen)
+        assertEquals(setOf(ad.id), result.matchedAdEvidenceBlockIds)
+        assertEquals(1, engine.findSkipCandidates(screen.textBlocks, 665, 1440).size)
+        val tap = result.decision as OcrMatchDecision.TapTarget
+        assertTrue(button.bounds.containsPoint(tap.tapX, tap.tapY))
+    }
+
+    @Test
+    fun spacedButtonAndCornerRetryResolveToOneTightTarget() {
+        val full = OcrTextBlock(1, "跳 过", OcrRect(577, 104, 623, 127))
+        val crop = OcrTextBlock(2, "跳过", OcrRect(557, 101, 633, 129))
+        assertEquals(full.bounds, engine.findSkipCandidates(listOf(full), 665, 1440).single().bounds)
+        val candidates = engine.findSkipCandidates(listOf(crop, full), 665, 1440)
+        assertEquals(full.bounds, candidates.single().bounds)
+    }
+
+    @Test
+    fun tighterDuplicateDoesNotHideCommercialOverlapOnTheWiderBox() {
+        val blocks = listOf(
+            OcrTextBlock(1, "跳过", OcrRect(840, 100, 990, 150)),
+            OcrTextBlock(2, "跳过", OcrRect(900, 102, 990, 148)),
+            OcrTextBlock(3, "立即领券", OcrRect(610, 100, 850, 150))
+        )
+        val screen = context(blocks, mapOf(2 to strongShape()), hasAccessibilityAdEvidence = true)
+        assertEquals(OcrMatchDecision.NoAction("dangerous_adjacent_commercial_text"), engine.evaluate(screen))
+    }
+
+    @Test
+    fun ambiguousOrUnsafeLinesKeepTheOriginalContext() {
+        fun unchanged(left: String, right: String, bounds: OcrRect) {
+            val line = OcrTextBlock(1, "$left $right", OcrRect(342, 104, 623, 127))
+            val elements = listOf(OcrTextBlock(1, left, OcrRect(342, 104, 540, 127)), OcrTextBlock(2, right, bounds))
+            val blocks = engine.groupSplashLine(line, elements)
+            assertEquals(listOf(line), blocks)
+            assertTrue(engine.findSkipCandidates(blocks, 665, 1440).isEmpty())
+        }
+        val separate = OcrRect(577, 104, 623, 127)
+        for (prefix in listOf("互动广告不可", "开通VIP", "互动广告免广告", "互动广告确认支付", "普通教程")) {
+            unchanged(prefix, "跳过", separate)
+        }
+        unchanged("跳过", "登录", separate)
+        unchanged("互动广告", "跳过", OcrRect(543, 104, 590, 127))
+        unchanged("互动广告", "跳过", OcrRect(577, 125, 623, 147))
+        unchanged("互动广告", "跳过", OcrRect(0, 0, 0, 0))
+    }
+
+    @Test
     fun selfDrawnSplashWithCountdownAndAdDisclosureTapsContainerCenter() {
         val textBounds = OcrRect(860, 100, 1000, 148)
         val containerBounds = OcrRect(830, 86, 1030, 162) // center = (930, 124)

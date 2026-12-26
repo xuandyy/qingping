@@ -20,7 +20,8 @@ data class ScreenshotTeachAnalysis(
     val imageWidth: Int,
     val imageHeight: Int,
     val textBlocks: List<OcrTextBlock>,
-    val initialDiagnosis: OcrDiagnosis
+    val initialDiagnosis: OcrDiagnosis,
+    val selectableBlocks: List<OcrTextBlock> = textBlocks
 )
 
 /**
@@ -170,11 +171,11 @@ object ScreenshotTeachAnalyzer {
                 activeRecognizer.close()
             }
         }
-        val blocks = deduplicateCornerOverlaps(rawBlocks)
+        // Keep all observations for safety checks. Only collapse duplicates for display.
 
         val diagnosis = evaluateInMemory(
             bitmap = bitmap,
-            textBlocks = blocks,
+            textBlocks = rawBlocks,
             packageName = packageName,
             rules = existingRules,
             decisionEngine = decisionEngine
@@ -183,8 +184,9 @@ object ScreenshotTeachAnalyzer {
         ScreenshotTeachAnalysis(
             imageWidth = width,
             imageHeight = height,
-            textBlocks = blocks,
-            initialDiagnosis = diagnosis
+            textBlocks = rawBlocks,
+            initialDiagnosis = diagnosis,
+            selectableBlocks = deduplicateCornerOverlaps(rawBlocks, diagnosis.candidateBlockIds)
         )
     }
 
@@ -238,18 +240,25 @@ object ScreenshotTeachAnalyzer {
         }
     }
 
-    private fun deduplicateCornerOverlaps(blocks: List<OcrTextBlock>): List<OcrTextBlock> {
+    private fun deduplicateCornerOverlaps(
+        blocks: List<OcrTextBlock>, candidateIds: Set<Int>
+    ): List<OcrTextBlock> {
         if (blocks.size <= 1) return blocks
         val kept = ArrayList<OcrTextBlock>(blocks.size)
         for (block in blocks) {
             val compact = WHITESPACE_REGEX.replace(block.text.trim(), "").lowercase()
             if (compact.isEmpty() || !block.bounds.isValid) continue
-            val isDuplicate = kept.any { existing ->
+            val duplicate = kept.indexOfFirst { existing ->
                 val existingCompact = WHITESPACE_REGEX.replace(existing.text.trim(), "").lowercase()
                 existingCompact == compact && stronglyOverlaps(existing.bounds, block.bounds)
             }
-            if (!isDuplicate) {
+            if (duplicate < 0) {
                 kept.add(block)
+            } else if (block.id in candidateIds) {
+                val old = kept[duplicate].bounds
+                if (block.bounds.width * block.bounds.height < old.width * old.height ||
+                    kept[duplicate].id !in candidateIds
+                ) kept[duplicate] = block
             }
         }
         return kept

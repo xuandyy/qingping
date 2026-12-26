@@ -582,7 +582,7 @@ fun ScreenshotTeachSheet(
                     imageBitmap = currentImgBitmap,
                     imageWidth = currentAnalysis.imageWidth,
                     imageHeight = currentAnalysis.imageHeight,
-                    textBlocks = currentAnalysis.textBlocks,
+                    textBlocks = currentAnalysis.selectableBlocks,
                     selectedSkipBlockId = selectedSkipBlockId,
                     selectedEvidenceBlockIds = selectedEvidenceByBlockId.keys,
                     dryRunTapTarget = dryRunDiagnosis?.decision as? OcrMatchDecision.TapTarget,
@@ -590,10 +590,10 @@ fun ScreenshotTeachSheet(
                 )
 
                 // Quick recognized text chips so tiny top-right corner buttons are effortless to tap
-                if (currentAnalysis.textBlocks.isNotEmpty()) {
+                if (currentAnalysis.selectableBlocks.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(
-                            text = "已识别到 ${currentAnalysis.textBlocks.size} 处文字（可直接点图，或点下方文字快速选中）",
+                            text = "已识别到 ${currentAnalysis.selectableBlocks.size} 处文字（可直接点图，或点下方文字快速选中）",
                             color = colors.inkSecondary,
                             fontSize = 11.5.sp
                         )
@@ -603,7 +603,7 @@ fun ScreenshotTeachSheet(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            currentAnalysis.textBlocks.forEach { block ->
+                            currentAnalysis.selectableBlocks.forEach { block ->
                                 val isSkip = block.id == selectedSkipBlockId
                                 val isEvidence = selectedEvidenceByBlockId.containsKey(block.id)
                                 val chipBg = when {

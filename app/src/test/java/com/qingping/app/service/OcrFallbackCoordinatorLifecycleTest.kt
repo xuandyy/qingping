@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
 import android.view.accessibility.AccessibilityEvent
 import com.qingping.app.engine.ocr.OcrSamplingGate
+import com.qingping.app.engine.ocr.OcrSkipDecisionEngine
 import com.qingping.app.engine.ocr.OcrTextBlock
 import com.qingping.app.ocr.LocalOcrRecognizer
 import org.junit.Assert.assertEquals
@@ -23,7 +24,8 @@ class OcrFallbackCoordinatorLifecycleTest {
 
         override suspend fun recognize(
             bitmap: Bitmap,
-            recycleBitmapIfCancelled: Boolean
+            recycleBitmapIfCancelled: Boolean,
+            splashEngine: OcrSkipDecisionEngine?
         ): List<OcrTextBlock> = emptyList()
 
         override fun close() {

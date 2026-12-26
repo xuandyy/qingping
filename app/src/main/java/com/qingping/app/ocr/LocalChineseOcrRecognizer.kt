@@ -7,6 +7,7 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.qingping.app.engine.ocr.OcrRect
+import com.qingping.app.engine.ocr.OcrSkipDecisionEngine
 import com.qingping.app.engine.ocr.OcrTextBlock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -30,7 +31,8 @@ interface LocalOcrRecognizer {
      */
     suspend fun recognize(
         bitmap: Bitmap,
-        recycleBitmapIfCancelled: Boolean = false
+        recycleBitmapIfCancelled: Boolean = false,
+        splashEngine: OcrSkipDecisionEngine? = null
     ): List<OcrTextBlock>
 
     fun close()
@@ -51,7 +53,8 @@ class MlKitChineseOcrRecognizer : LocalOcrRecognizer {
 
     override suspend fun recognize(
         bitmap: Bitmap,
-        recycleBitmapIfCancelled: Boolean
+        recycleBitmapIfCancelled: Boolean,
+        splashEngine: OcrSkipDecisionEngine?
     ): List<OcrTextBlock> {
         if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
             return emptyList()
@@ -135,7 +138,7 @@ class MlKitChineseOcrRecognizer : LocalOcrRecognizer {
             throw ce
         }
 
-        return extractBlocks(visionText)
+        return extractBlocks(visionText, splashEngine)
     }
 
     private fun safeRecycle(bitmap: Bitmap) {
@@ -171,9 +174,8 @@ class MlKitChineseOcrRecognizer : LocalOcrRecognizer {
         }
     }
 
-    private fun extractBlocks(visionText: Text): List<OcrTextBlock> {
+    private fun extractBlocks(visionText: Text, splashEngine: OcrSkipDecisionEngine?): List<OcrTextBlock> {
         val blocks = ArrayList<OcrTextBlock>(16)
-        var nextId = 1
 
         for (textBlock in visionText.textBlocks) {
             val lines = textBlock.lines
@@ -186,13 +188,18 @@ class MlKitChineseOcrRecognizer : LocalOcrRecognizer {
                     }
                     val bounds = OcrRect(rect.left, rect.top, rect.right, rect.bottom)
                     if (!bounds.isValid) continue
-                    blocks.add(
-                        OcrTextBlock(
-                            id = nextId++,
-                            text = normalized,
-                            bounds = bounds
-                        )
-                    )
+                    val whole = OcrTextBlock(blocks.size + 1, normalized, bounds)
+                    if (splashEngine != null && splashEngine.mayContainSkip(normalized) && line.elements.size > 1) {
+                        val elements = line.elements.mapIndexed { index, element ->
+                            val box = element.boundingBox
+                            val rect = if (box == null) OcrRect(0, 0, 0, 0)
+                                else OcrRect(box.left, box.top, box.right, box.bottom)
+                            OcrTextBlock(index, element.text.trim(), rect)
+                        }
+                        blocks.addAll(splashEngine.groupSplashLine(whole, elements))
+                    } else {
+                        blocks.add(whole)
+                    }
                 }
             } else {
                 val normalized = textBlock.text.trim()
@@ -204,7 +211,7 @@ class MlKitChineseOcrRecognizer : LocalOcrRecognizer {
                 if (!bounds.isValid) continue
                 blocks.add(
                     OcrTextBlock(
-                        id = nextId++,
+                        id = blocks.size + 1,
                         text = normalized,
                         bounds = bounds
                     )

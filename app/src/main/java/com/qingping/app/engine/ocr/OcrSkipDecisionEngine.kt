@@ -36,6 +36,7 @@ class OcrSkipDecisionEngine {
     private data class ResolvedCandidate(
         val candidate: SkipCandidate,
         val constituentBlockIds: Set<Int>,
+        val safetyBounds: OcrRect = candidate.bounds,
         val matchedRegionHint: OcrRegionHint? = null,
         val source: RuleSource = RuleSource.BUILTIN
     )
@@ -53,6 +54,56 @@ class OcrSkipDecisionEngine {
     ) {
         val hasAnyDisclosure: Boolean
             get() = hasExplicitBadgeOrHeader || hasMotionAdPrompt || hasJumpDestinationDisclosure
+    }
+
+    internal fun mayContainSkip(text: String): Boolean =
+        hasExplicitSkipWord(normalizeText(text).replace(" ", ""))
+
+    /** Keep the full line for safety checks. Emit either that line or two disjoint controls. */
+    internal fun groupSplashLine(line: OcrTextBlock, elements: List<OcrTextBlock>): List<OcrTextBlock> {
+        val original = listOf(line)
+        if (elements.size < 2 || elements.any {
+                !it.bounds.isValid || it.text.isBlank() ||
+                    !line.bounds.containsPoint(it.bounds.centerX, it.bounds.centerY)
+            }) return original
+        val normalized = normalizeText(line.text)
+        val compact = normalized.replace(" ", "")
+        if (!hasExplicitSkipWord(compact) || classifyCandidate(normalized, compact) != null ||
+            containsExcludedPhrase(normalized) || containsExcludedPhrase(compact) ||
+            containsCommercialDangerPhrase(compact, normalized) || isAntiAdPhrase(compact)
+        ) return original
+        val context = listOf(NormalizedBlock(line, normalized, compact))
+        if (hasProtectedUiText(context) || hasOnboardingOrConsentUi(context)) return original
+
+        // Reject partial OCR data, reordered elements and ambiguous multi-column layouts.
+        if (normalizeText(elements.joinToString("") { it.text }).replace(" ", "") != compact) return original
+        var split = -1
+        for (i in 1 until elements.size) {
+            val a = elements[i - 1].bounds
+            val b = elements[i].bounds
+            val overlap = minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)
+            val height = maxOf(a.height, b.height)
+            if (b.left < a.left || overlap * 2 < height) return original
+            if (b.left - a.right >= height) {
+                if (split != -1) return original
+                split = i
+            }
+        }
+        if (split == -1) return original
+
+        fun group(parts: List<OcrTextBlock>, id: Int) = OcrTextBlock(
+            id, parts.joinToString(" ") { it.text }, parts.map { it.bounds }.reduce(OcrRect::union)
+        )
+        val left = group(elements.take(split), line.id)
+        val right = group(elements.drop(split), line.id + 1)
+        if (left.bounds.intersects(right.bounds)) return original
+        fun isButton(block: OcrTextBlock): Boolean {
+            val text = normalizeText(block.text).replace(" ", "")
+            return hasExplicitSkipWord(text) && classifyCandidate(text, text) != null
+        }
+        return if (isButton(right) && hasStrongAdDisclosure(listOf(left)) ||
+            isButton(left) && hasStrongAdDisclosure(listOf(right))
+        ) listOf(left, right) else original
     }
 
     fun findSkipCandidates(
@@ -1810,14 +1861,14 @@ class OcrSkipDecisionEngine {
                 .thenByDescending {
                     it.candidate.normalizedText == stripOutlineArcPunctuation(it.candidate.normalizedText)
                 }
-                .thenByDescending { it.candidate.bounds.width * it.candidate.bounds.height }
+                .thenBy { it.candidate.bounds.width * it.candidate.bounds.height }
                 .thenBy { it.candidate.id }
         )
 
         val kept = ArrayList<ResolvedCandidate>(ranked.size)
         for (current in ranked) {
             val currentStrength = candidateStrength(current.candidate.kind)
-            val currentCleanText = stripOutlineArcPunctuation(current.candidate.normalizedText)
+            val currentCleanText = stripOutlineArcPunctuation(current.candidate.normalizedText).replace(" ", "")
             val currentCustomCore = if (current.candidate.kind == CandidateKind.CUSTOM_SKIP) {
                 stripCustomSkipDecorations(current.candidate.normalizedText).coreCompactLower
             } else {
@@ -1849,7 +1900,7 @@ class OcrSkipDecisionEngine {
                             )
                     } else {
                         stronger.candidate.bounds.intersects(current.candidate.bounds) &&
-                            stripOutlineArcPunctuation(stronger.candidate.normalizedText)
+                            stripOutlineArcPunctuation(stronger.candidate.normalizedText).replace(" ", "")
                                 .equals(currentCleanText, ignoreCase = true)
                     }
                 } else {
@@ -1860,7 +1911,8 @@ class OcrSkipDecisionEngine {
             if (subsumingIndex >= 0) {
                 val winner = kept[subsumingIndex]
                 kept[subsumingIndex] = winner.copy(
-                    constituentBlockIds = winner.constituentBlockIds + current.constituentBlockIds
+                    constituentBlockIds = winner.constituentBlockIds + current.constituentBlockIds,
+                    safetyBounds = winner.safetyBounds.union(current.safetyBounds)
                 )
             } else {
                 kept.add(current)
@@ -1920,7 +1972,7 @@ class OcrSkipDecisionEngine {
                 return Classification(CandidateKind.SKIP_WITH_COUNTDOWN, hasCountdown = true)
             }
 
-            if (PLAIN_SKIP_REGEX.matches(cleanNormalized)) {
+            if (PLAIN_SKIP_REGEX.matches(cleanCompact)) {
                 return Classification(CandidateKind.PLAIN_SKIP, hasCountdown = false)
             }
         }
@@ -2014,7 +2066,7 @@ class OcrSkipDecisionEngine {
     ): Boolean {
         val overlapTolerance = (screenWidth * COMMERCIAL_OVERLAP_TOLERANCE_RATIO).toInt().coerceIn(2, 8)
 
-        val textDangerZone = resolved.candidate.bounds.expanded(
+        val textDangerZone = resolved.safetyBounds.expanded(
             padX = overlapTolerance,
             padY = overlapTolerance,
             maxW = screenWidth,

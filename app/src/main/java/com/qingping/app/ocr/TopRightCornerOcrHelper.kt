@@ -58,7 +58,8 @@ object TopRightCornerOcrHelper {
 
         val fullBlocks = recognizer.recognize(
             bitmap = bitmap,
-            recycleBitmapIfCancelled = recycleBitmapIfCancelled
+            recycleBitmapIfCancelled = recycleBitmapIfCancelled,
+            splashEngine = decisionEngine
         )
 
         if (!currentCoroutineContext().isActive) {
@@ -113,7 +114,7 @@ object TopRightCornerOcrHelper {
             }
 
             val cornerBlocks = try {
-                recognizer.recognize(scaledCrop, recycleBitmapIfCancelled = true)
+                recognizer.recognize(scaledCrop, recycleBitmapIfCancelled = true, splashEngine = decisionEngine)
             } catch (ce: CancellationException) {
                 scaledHandedOffToRecognizer = true
                 if (recycleBitmapIfCancelled) {
@@ -156,7 +157,7 @@ object TopRightCornerOcrHelper {
                 }
 
                 val boostedRawBlocks = try {
-                    recognizer.recognize(boostedCrop, recycleBitmapIfCancelled = true)
+                    recognizer.recognize(boostedCrop, recycleBitmapIfCancelled = true, splashEngine = decisionEngine)
                 } catch (ce: CancellationException) {
                     boostedHandedOffToRecognizer = true
                     if (recycleBitmapIfCancelled) {
